@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets — never commit credentials
+secrets/
+*.token
+.env
+env.*
+!.env.example
+
+# Databases
+*.sqlite
+*.sqlite3
+*.db
+
+# Flutter / Android (later phases)
+mobile/.dart_tool/
+mobile/build/
+mobile/.flutter-plugins*
+mobile/.flutter-plugins-dependencies
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/ios/Pods/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

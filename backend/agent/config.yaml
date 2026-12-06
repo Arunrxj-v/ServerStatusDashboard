@@ -1,0 +1,53 @@
+# Homelab Monitor Agent — default configuration (home server).
+#
+# Precedence: built-in defaults < this file < environment variables.
+# Environment variables are documented in docs/deployment.md.
+#
+# Never put credentials in this file. The agent token is read from
+# HOMELAB_AGENT_TOKEN or from security.token_file (mode 0600).
+
+agent:
+  node_id: home-server
+  # "auto" resolves to the machine hostname at startup.
+  hostname: auto
+  collection_interval_seconds: 2
+  heartbeat_seconds: 30
+
+gateway:
+  url: https://home-server.tailnet.example
+  timeout_seconds: 5
+
+collection:
+  cpu: true
+  memory: true
+  disk: true
+  network: true
+  temperatures: true
+  processes: true
+  gpu: true
+  docker: true
+
+limits:
+  max_processes: 30
+  process_refresh_seconds: 5
+  max_payload_bytes: 262144
+
+security:
+  authentication_enabled: true
+  verify_tls: true
+  token_file: /etc/homelab/agent/token
+
+queue:
+  max_pending: 300
+  flush_burst: 10
+
+retry:
+  base_delay_seconds: 1.0
+  max_delay_seconds: 60.0
+  multiplier: 2.0
+  jitter_fraction: 0.25
+
+health:
+  enabled: true
+  bind: 127.0.0.1
+  port: 9650
