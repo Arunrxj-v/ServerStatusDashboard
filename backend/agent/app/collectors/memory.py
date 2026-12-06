@@ -27,6 +27,7 @@ class MemoryCollector:
 
         swap_total = int(getattr(sw, "total", 0) or 0)
         swap_percent = getattr(sw, "percent", None)
+        swap_ok = swap_percent is not None and swap_total > 0
 
         return MemoryMetrics(
             total_bytes=total or None,
@@ -38,5 +39,5 @@ class MemoryCollector:
             used_percent=used_percent,
             swap_total_bytes=swap_total or None,
             swap_used_bytes=int(getattr(sw, "used", 0) or 0) or None,
-            swap_percent=round(float(swap_percent), 1) if (swap_percent is not None and swap_total > 0) else None,
+            swap_percent=round(float(swap_percent), 1) if swap_ok else None,
         )

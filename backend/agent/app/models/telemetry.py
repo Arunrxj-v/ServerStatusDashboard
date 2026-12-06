@@ -166,6 +166,21 @@ class DockerContainerInfo(_StrictModel):
     state: str | None = None
     status: str | None = None
     created: int | None = None
+    health: str | None = None  # "healthy" | "unhealthy" | "starting" | None when no healthcheck
+    restart_count: int | None = None
+    cpu_percent: float | None = None
+    memory_used_bytes: int | None = None
+
+
+class DockerServiceInfo(_StrictModel):
+    """Swarm service as reported by a manager node. Workers cannot list services."""
+
+    id: str
+    name: str
+    image: str | None = None
+    mode: str | None = None  # "replicated" | "global" | None
+    desired_replicas: int | None = None
+    running_replicas: int | None = None
 
 
 class DockerInfo(_StrictModel):
@@ -174,7 +189,37 @@ class DockerInfo(_StrictModel):
     swarm_node_id: str | None = None
     swarm_node_state: str | None = None
     node_role: str | None = None  # "manager" | "worker" | None
+    node_availability: str | None = None  # "active" | "drain" | "pause" | None
+    manager_status: str | None = None  # "leader" | "reachable" | None
     containers: list[DockerContainerInfo] | None = None
+    services: list[DockerServiceInfo] | None = None
+
+
+class OllamaModelInfo(_StrictModel):
+    """An installed model as reported by Ollama's /api/tags."""
+
+    name: str
+    size_bytes: int | None = None
+
+
+class OllamaLoadedModel(_StrictModel):
+    """A model currently loaded into memory as reported by Ollama's /api/ps."""
+
+    name: str
+    size_bytes: int | None = None
+    vram_bytes: int | None = None
+    expires_at: str | None = None
+
+
+class OllamaInfo(_StrictModel):
+    """Ollama is optional. ``available: false`` with a null error means simply
+    "not installed/running on this machine" and is never an alert condition."""
+
+    available: bool
+    version: str | None = None
+    models: list[OllamaModelInfo] | None = None
+    loaded: list[OllamaLoadedModel] | None = None
+    error: str | None = None
 
 
 class AgentHealth(_StrictModel):
@@ -193,6 +238,13 @@ class TelemetryPayload(_StrictModel):
     schema_version: int = TELEMETRY_SCHEMA_VERSION
     node_id: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
     sequence: int = Field(ge=0)
+    boot_id: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        description="Agent boot UUID. The gateway tracks (node_id, boot_id) -> last accepted "
+        "sequence; a new boot_id resets the sequence expectation, defeating replays "
+        "of payloads from a previous agent process.",
+    )
     timestamp: str
     uptime_seconds: int | None = None
     cpu: CpuMetrics | None = None
@@ -205,6 +257,7 @@ class TelemetryPayload(_StrictModel):
     process_summary: ProcessSummary | None = None
     system: SystemInfo | None = None
     docker: DockerInfo | None = None
+    ollama: OllamaInfo | None = None
     health: AgentHealth | None = None
 
 

@@ -11,7 +11,8 @@ from __future__ import annotations
 import logging
 import platform
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import psutil
 
@@ -106,7 +107,7 @@ class CpuCollector:
         agg = {f: 0.0 for f in fields}
         total_all = 0.0
 
-        for o, n in zip(old, new):
+        for o, n in zip(old, new, strict=False):
             deltas = {f: _delta(o, n, f) for f in fields}
             total = sum(deltas.values())
             total_all += total
@@ -136,7 +137,7 @@ class CpuCollector:
     def _frequency(self, attribute: str) -> float | None:
         try:
             freq = psutil.cpu_freq()
-        except (NotImplementedError, Exception):  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - not supported on all platforms
             return None
         if freq is None:
             return None

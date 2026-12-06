@@ -90,7 +90,7 @@ class NetworkCollector:
             is_loopback = name in _LOOPBACK_NAMES or any(a.startswith("127.") for a in ipv4)
             is_tailscale = (not is_loopback) and _is_tailscale(name, ipv4)
             stat = stats.get(name)
-            status_up = bool(getattr(stat, "isup")) if stat is not None else None
+            status_up = bool(stat.isup) if stat is not None else None
 
             interfaces.append(
                 NetworkInterfaceMetrics(

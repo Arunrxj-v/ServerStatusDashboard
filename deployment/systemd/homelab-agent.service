@@ -1,0 +1,60 @@
+# Homelab Monitor Agent — systemd unit.
+#
+# Install to /etc/systemd/system/homelab-agent.service (deployment/scripts/install-agent.sh
+# does this for you), then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now homelab-agent
+#
+# Security notes:
+# - The agent is read-only: it collects metrics and pushes them to the gateway.
+# - Enabling the docker collector requires read access to /var/run/docker.sock.
+#   Uncomment SupplementaryGroups=docker below. Membership in the docker group
+#   is effectively root on this machine — see docs/security.md before enabling.
+
+[Unit]
+Description=Homelab Monitor Agent
+Documentation=file:///opt/homelab-agent
+After=network-online.target
+Wants=network-online.target
+# If the gateway is reached over Tailscale, ordering after tailscaled helps
+# the first registration succeed sooner (restart-on-failure covers the rest).
+# After=tailscaled.service
+
+[Service]
+Type=simple
+User=homelab-agent
+Group=homelab-agent
+# SupplementaryGroups=docker
+
+Environment=HOMELAB_AGENT_CONFIG=/etc/homelab/agent/config.yaml
+WorkingDirectory=/opt/homelab-agent
+ExecStart=/opt/homelab-agent/venv/bin/homelab-agent
+
+# The agent pings the watchdog during registration retries and every cycle.
+WatchdogSec=60
+Restart=on-failure
+RestartSec=5
+StartLimitBurst=5
+StartLimitIntervalSec=120
+
+# --- Hardening (the agent needs no privileges) -------------------------------
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+# sysfs/procfs reads (sensors, per-process data), the gateway connection, the
+# Docker unix socket and the systemd notify socket.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -107,6 +107,24 @@ class DiskCollector:
             else:
                 counters = None
 
+            usage_fields: dict[str, object] = {}
+            if usage is not None:
+                usage_fields = {
+                    "total_bytes": int(getattr(usage, "total", 0) or 0) or None,
+                    "used_bytes": int(getattr(usage, "used", 0) or 0) or None,
+                    "free_bytes": int(getattr(usage, "free", 0) or 0) or None,
+                    "used_percent": round(float(usage.percent), 1),
+                }
+
+            io_fields: dict[str, object] = {}
+            if counters is not None:
+                io_fields = {
+                    "read_bytes_total": int(getattr(counters, "read_bytes", 0) or 0) or None,
+                    "write_bytes_total": int(getattr(counters, "write_bytes", 0) or 0) or None,
+                    "read_ops_total": int(getattr(counters, "read_count", 0) or 0) or None,
+                    "write_ops_total": int(getattr(counters, "write_count", 0) or 0) or None,
+                }
+
             entries.append(
                 StorageDeviceMetrics(
                     device=part.device,
@@ -114,14 +132,14 @@ class DiskCollector:
                     mount_point=part.mountpoint,
                     filesystem_type=part.fstype,
                     device_capacity_bytes=self._device_capacity(root),
-                    total_bytes=int(getattr(usage, "total", 0) or 0) or None if usage else None,
-                    used_bytes=int(getattr(usage, "used", 0) or 0) or None if usage else None,
-                    free_bytes=int(getattr(usage, "free", 0) or 0) or None if usage else None,
-                    used_percent=round(float(usage.percent), 1) if usage else None,
-                    read_bytes_total=int(getattr(counters, "read_bytes", 0) or 0) or None if counters else None,
-                    write_bytes_total=int(getattr(counters, "write_bytes", 0) or 0) or None if counters else None,
-                    read_ops_total=int(getattr(counters, "read_count", 0) or 0) or None if counters else None,
-                    write_ops_total=int(getattr(counters, "write_count", 0) or 0) or None if counters else None,
+                    total_bytes=usage_fields.get("total_bytes"),
+                    used_bytes=usage_fields.get("used_bytes"),
+                    free_bytes=usage_fields.get("free_bytes"),
+                    used_percent=usage_fields.get("used_percent"),
+                    read_bytes_total=io_fields.get("read_bytes_total"),
+                    write_bytes_total=io_fields.get("write_bytes_total"),
+                    read_ops_total=io_fields.get("read_ops_total"),
+                    write_ops_total=io_fields.get("write_ops_total"),
                     read_bytes_per_second=round(read_bps, 1) if read_bps is not None else None,
                     write_bytes_per_second=round(write_bps, 1) if write_bps is not None else None,
                     io_utilization_percent=round(util, 1) if util is not None else None,

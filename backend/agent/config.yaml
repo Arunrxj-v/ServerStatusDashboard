@@ -26,6 +26,9 @@ collection:
   processes: true
   gpu: true
   docker: true
+  # Optional application-level metrics; reported as unavailable when Ollama
+  # is not installed or not running (never an alert condition).
+  ollama: true
 
 limits:
   max_processes: 30
