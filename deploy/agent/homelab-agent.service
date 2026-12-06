@@ -1,0 +1,41 @@
+[Unit]
+Description=Homelab Monitor Agent
+Documentation=https://github.com/homelab/homelab-monitor
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=homelab-agent
+Group=homelab-agent
+ExecStart=/opt/homelab-agent/venv/bin/homelab-agent --config /etc/homelab/agent/config.yaml
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+Environment=HOMELAB_LOG_LEVEL=INFO
+
+# --- Hardening (least privilege) ------------------------------------------
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/homelab-agent
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+CapabilityBoundingSet=
+AmbientCapabilities=
+# The agent only needs to reach the gateway over the tailnet. Tighten further
+# with IPAddressAllow=<gateway tailnet IP> if desired:
+# IPAddressAllow=100.64.0.0/10
+# The Docker collector (optional) needs /var/run/docker.sock access; when
+# enabled via --docker-group the systemd sandbox must allow it:
+# SupplementaryGroups=docker
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Homelab Monitor design tokens (docs/contracts/android-bridge.md).
+      The Glance palette in widget/WidgetContent.kt mirrors these values
+      exactly; this file backs the pre-Glance loading layout and any
+      future RemoteViews surface. Opaque dark surfaces only — the widget
+      must stay legible on arbitrary launcher wallpapers.
+    -->
+    <color name="homelab_background">#0B1020</color>
+    <color name="homelab_surface">#171F35</color>
+    <color name="homelab_secondary">#202B43</color>
+    <color name="homelab_accent">#7C9CFF</color>
+    <color name="homelab_healthy">#34D399</color>
+    <color name="homelab_warning">#FBBF24</color>
+    <color name="homelab_critical">#FB7185</color>
+    <color name="homelab_text_primary">#FFFFFF</color>
+    <color name="homelab_text_secondary">#9AA8C2</color>
+</resources>

@@ -1,117 +1,102 @@
-"""Temperature sources: lm-sensors JSON, hwmon sysfs, thermal zones, filtering."""
+"""Temperature collector: source tiers, honesty filtering, CPU heuristic."""
 
-import json
-import subprocess
+from types import SimpleNamespace
 
-from app.collectors import temperature as temperature_mod
-from app.collectors.temperature import TemperatureCollector, pick_cpu_temperature
-
-SENSORS_JSON = {
-    "k10temp-pci-00c3": {
-        "Adapter": "PCI adapter",
-        "Tctl": {"temp1_input": 41.875},
-    },
-    "coretemp-isa-0000": {
-        "Adapter": "ISA adapter",
-        "Package id 0": {"temp1_input": 45.0, "temp1_max": 84.0},
-        "Core 0": {"temp2_input": 44.0},
-    },
-    "nct6775-*": {
-        "Adapter": "ISA adapter",
-        "fan1": {"fan1_input": 1734.0},
-    },
-}
+from app.collectors.base import CollectorContext
+from app.collectors.temperature import (
+    TemperatureCollector,
+    pick_cpu_temperature,
+)
+from app.models.telemetry import FanReading, TemperatureReading
 
 
-def test_sensors_json_parsed(monkeypatch):
-    def fake_run(args, **kwargs):
-        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(SENSORS_JSON))
-
-    monkeypatch.setattr(temperature_mod.subprocess, "run", fake_run)
-    snapshot = TemperatureCollector().collect()
-    labels = {r.label for r in snapshot.temperatures}
-    assert labels == {"Tctl", "Package id 0", "Core 0"}
-    assert all(r.source == "lm-sensors" for r in snapshot.temperatures)
-    assert snapshot.fans[0].rpm == 1734.0
-
-
-def test_sensors_missing_falls_back_to_hwmon(monkeypatch, tmp_path):
-    def missing_run(args, **kwargs):
-        raise FileNotFoundError("no sensors binary")
-
-    monkeypatch.setattr(temperature_mod.subprocess, "run", missing_run)
-
-    hwmon = tmp_path / "hwmon0"
-    hwmon.mkdir()
-    (hwmon / "name").write_text("coretemp")
-    (hwmon / "temp1_input").write_text("45000")
-    (hwmon / "temp1_label").write_text("Package id 0")
-    (hwmon / "temp2_input").write_text("0")  # driver placeholder -> dropped
-    (hwmon / "fan1_input").write_text("1800")
-
-    collector = TemperatureCollector(hwmon_base=str(tmp_path), thermal_base=str(tmp_path / "missing"))
-    snapshot = collector.collect()
-
-    assert [r.celsius for r in snapshot.temperatures] == [45.0]
-    assert snapshot.temperatures[0].source == "hwmon"
-    assert snapshot.temperatures[0].label == "Package id 0"
-    assert snapshot.fans[0].rpm == 1800
-
-
-def test_absurd_values_dropped(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        temperature_mod.subprocess, "run", lambda a, **k: (_ for _ in ()).throw(FileNotFoundError())
+def make_collector(tmp_path, psutil_temps=None, psutil_fans=None):
+    return TemperatureCollector(
+        sensors_temperatures=lambda: psutil_temps,
+        sensors_fans=lambda: psutil_fans,
+        hwmon_base=tmp_path / "hwmon",
+        thermal_base=tmp_path / "thermal",
     )
-    hwmon = tmp_path / "hwmon0"
-    hwmon.mkdir()
-    (hwmon / "name").write_text("acpitz")
-    (hwmon / "temp1_input").write_text("130500")  # 130.5 C -> impossible, dropped
-    (hwmon / "temp2_input").write_text("-2500")  # -2.5 C -> allowed
-    collector = TemperatureCollector(hwmon_base=str(tmp_path), thermal_base=str(tmp_path / "nope"))
-    snapshot = collector.collect()
-    assert [r.celsius for r in snapshot.temperatures] == [-2.5]
 
 
-def test_thermal_zone_fallback(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        temperature_mod.subprocess, "run", lambda a, **k: (_ for _ in ()).throw(FileNotFoundError())
-    )
-    zone = tmp_path / "thermal_zone0"
-    zone.mkdir()
-    (zone / "type").write_text("x86_pkg_temp")
-    (zone / "temp").write_text("44000")
+def _hwmon_tree(tmp_path, chip="k10temp", temp="45000", label="Tctl", fan=None):
+    base = tmp_path / "hwmon" / "hwmon0"
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "name").write_text(chip, encoding="utf-8")
+    (base / "temp1_input").write_text(temp, encoding="utf-8")
+    (base / "temp1_label").write_text(label, encoding="utf-8")
+    if fan is not None:
+        (base / "fan1_input").write_text(fan, encoding="utf-8")
+
+
+async def test_macos_sensors_unavailable_falls_back_to_empty(tmp_path):
+    # psutil.sensors_temperatures raises NotImplementedError on macOS: the
+    # guarded getattr path plus an absent /sys yields an honest empty snapshot.
     collector = TemperatureCollector(
-        hwmon_base=str(tmp_path / "no-hwmon"), thermal_base=str(tmp_path)
+        sensors_temperatures=lambda: None,
+        sensors_fans=lambda: None,
+        hwmon_base=tmp_path / "nonexistent",
+        thermal_base=tmp_path / "nonexistent",
     )
-    snapshot = collector.collect()
-    assert snapshot.temperatures[0].label == "x86_pkg_temp"
-    assert snapshot.temperatures[0].source == "thermal"
-    assert snapshot.temperatures[0].celsius == 44.0
+    snapshot = await collector.collect(CollectorContext())
+    assert snapshot.temperatures == []
+    assert snapshot.fans == []
 
 
-def test_sensors_binary_missing_is_cached(monkeypatch, tmp_path):
-    calls = {"count": 0}
-
-    def missing_run(args, **kwargs):
-        calls["count"] += 1
-        raise FileNotFoundError("no sensors binary")
-
-    monkeypatch.setattr(temperature_mod.subprocess, "run", missing_run)
-    collector = TemperatureCollector(
-        hwmon_base=str(tmp_path / "no"), thermal_base=str(tmp_path / "no")
-    )
-    collector.collect()
-    collector.collect()
-    assert calls["count"] == 1  # not retried every cycle
-
-
-def test_pick_cpu_temperature():
-    from app.models.telemetry import TemperatureReading
-
-    readings = [
-        TemperatureReading(label="Core 0", celsius=44.0, source="hwmon"),
-        TemperatureReading(label="Package id 0", celsius=46.5, source="hwmon"),
-        TemperatureReading(label="NVMe Composite", celsius=50.0, source="hwmon"),
+async def test_hwmon_fallback_with_labels(tmp_path):
+    _hwmon_tree(tmp_path, chip="k10temp", temp="45000", label="Tctl", fan="1500")
+    collector = make_collector(tmp_path)  # psutil tier returns None
+    snapshot = await collector.collect(CollectorContext())
+    assert snapshot.temperatures == [
+        TemperatureReading(label="k10temp Tctl", celsius=45.0, source="hwmon")
     ]
+    assert snapshot.fans == [FanReading(label="k10temp fan1", rpm=1500.0)]
+
+
+async def test_placeholder_zeros_and_absurd_values_dropped(tmp_path):
+    _hwmon_tree(tmp_path, temp="0")  # driver placeholder, not a real reading
+    collector = make_collector(tmp_path)
+    snapshot = await collector.collect(CollectorContext())
+    assert snapshot.temperatures == []
+
+
+async def test_thermal_zone_fallback(tmp_path):
+    zone = tmp_path / "thermal" / "thermal_zone0"
+    zone.mkdir(parents=True)
+    (zone / "type").write_text("cpu-thermal", encoding="utf-8")
+    (zone / "temp").write_text("42000", encoding="utf-8")
+    collector = make_collector(tmp_path)
+    snapshot = await collector.collect(CollectorContext())
+    assert snapshot.temperatures == [
+        TemperatureReading(label="cpu-thermal", celsius=42.0, source="thermal")
+    ]
+
+
+async def test_psutil_tier_wins_with_lm_sensors_tag(tmp_path):
+    _hwmon_tree(tmp_path)  # would be used only if psutil had nothing
+    collector = make_collector(
+        tmp_path,
+        psutil_temps={"coretemp": [SimpleNamespace(label="Package id 0", current=46.5)]},
+        psutil_fans={"nct6775": [SimpleNamespace(label="fan1", current=1200)]},
+    )
+    snapshot = await collector.collect(CollectorContext())
+    assert snapshot.temperatures[0].source == "lm-sensors"
+    assert snapshot.temperatures[0].label == "coretemp Package id 0"
+    assert snapshot.temperatures[0].celsius == 46.5
+    assert snapshot.fans[0].rpm == 1200.0
+
+
+def test_pick_cpu_temperature_hint_priority():
+    readings = [
+        TemperatureReading(label="nvme Composite", celsius=52.0, source="hwmon"),
+        TemperatureReading(label="k10temp Tctl", celsius=45.0, source="hwmon"),
+        TemperatureReading(label="coretemp Package id 0", celsius=46.5, source="hwmon"),
+    ]
+    # 'package id' outranks 'k10temp' and 'cpu'-ish labels.
     assert pick_cpu_temperature(readings) == 46.5
-    assert pick_cpu_temperature(readings[:1]) is None
+
+
+def test_pick_cpu_temperature_none_when_no_cpu_label():
+    readings = [TemperatureReading(label="nvme Composite", celsius=52.0, source="hwmon")]
+    assert pick_cpu_temperature(readings) is None
+    assert pick_cpu_temperature([]) is None

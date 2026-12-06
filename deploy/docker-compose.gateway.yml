@@ -1,0 +1,31 @@
+# Homelab Monitor gateway on Docker (Swarm-friendly single service).
+#
+# Build context is the repo root (the gateway depends on the agent package):
+#   docker compose -f deploy/docker-compose.gateway.yml up -d --build
+#
+# The port is bound to loopback; expose it over the tailnet with TLS via
+# `tailscale serve` (ADR-011). NEVER publish this port on 0.0.0.0.
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: backend/gateway/Dockerfile
+    image: homelab-gateway:latest
+    container_name: homelab-gateway
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8666:8666"
+    volumes:
+      - gateway-data:/var/lib/homelab-gateway/data
+    environment:
+      HOMELAB_GATEWAY_BIND_HOST: 0.0.0.0
+      HOMELAB_GATEWAY_BIND_PORT: "8666"
+      HOMELAB_GATEWAY_MIGRATE_ON_STARTUP: "true"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8666/api/v1/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  gateway-data:

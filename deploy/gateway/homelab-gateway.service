@@ -1,0 +1,33 @@
+[Unit]
+Description=Homelab Monitor Gateway (FastAPI)
+Documentation=https://github.com/homelab/homelab-monitor
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=homelab-gateway
+Group=homelab-gateway
+EnvironmentFile=/etc/homelab/gateway/env
+ExecStart=/opt/homelab-gateway/venv/bin/homelab-gateway serve
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+# --- Hardening -----------------------------------------------------------------
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/homelab-gateway
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -17,23 +17,36 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8,<9",
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=0.26,<2",
     "ruff>=0.5",
 ]
+
+# Make the dev extra part of every `uv sync` (uv installs the `dev` group by
+# default), so `uv sync && uv run ruff check . && uv run pytest` just works.
+[dependency-groups]
+dev = ["homelab-monitor-agent[dev]"]
 
 [project.scripts]
 homelab-agent = "app.main:main"
 
 [tool.setuptools]
-packages = ["app", "app.collectors", "app.transport", "app.models"]
+packages = ["app", "app.collectors", "app.models"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+asyncio_mode = "auto"
 
 [tool.ruff]
 line-length = 110
 target-version = "py310"
+extend-exclude = ["build"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# conftest inserts the project root into sys.path before importing the app
+# package so tests run against the checkout, not only the installed package.
+"conftest.py" = ["E402"]

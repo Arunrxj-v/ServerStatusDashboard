@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Pre-Glance loading layout shown by the launcher between widget placement and
+  the first Glance composition. RemoteViews-safe views only (FrameLayout +
+  TextView), opaque dark background so it is legible on any wallpaper.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/homelab_background"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:text="@string/widget_loading_text"
+        android:textColor="@color/homelab_text_secondary"
+        android:textSize="13sp" />
+</FrameLayout>

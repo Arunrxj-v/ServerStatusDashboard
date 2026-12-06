@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
       android:name=".MainApplication"
@@ -23,5 +27,40 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
       </activity>
+
+      <!-- Homelab Monitor native layer -->
+
+      <service
+        android:name=".service.MonitoringService"
+        android:exported="false"
+        android:foregroundServiceType="dataSync" />
+
+      <receiver
+        android:name=".receiver.BootReceiver"
+        android:exported="false">
+        <intent-filter>
+            <action android:name="android.intent.action.BOOT_COMPLETED" />
+        </intent-filter>
+      </receiver>
+
+      <receiver
+        android:name=".receiver.WidgetActionReceiver"
+        android:exported="false" />
+
+      <!-- The launcher-installable widget provider. exported="true" is
+           REQUIRED: launcher processes bind to this receiver. Glance handles
+           resize/options changes itself, so APPWIDGET_UPDATE alone suffices. -->
+      <receiver
+        android:name=".widget.HomelabWidgetReceiver"
+        android:exported="true"
+        android:label="Homelab Monitor">
+        <intent-filter>
+            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+        </intent-filter>
+        <meta-data
+            android:name="android.appwidget.provider"
+            android:resource="@xml/homelab_widget_info" />
+      </receiver>
     </application>
+
 </manifest>

@@ -1,102 +1,148 @@
-"""Process collection: CPU% deltas, permissions, sorting, bounds."""
+"""Process collector: priming per pid, top-N sorting, caps, AccessDenied (case e)."""
 
-import time
-from collections import namedtuple
 from types import SimpleNamespace
 
 import psutil
 
-from app.collectors import processes as processes_mod
+from app.collectors.base import CollectorContext
 from app.collectors.processes import ProcessCollector
+from app.config import LimitsSection
+from conftest import FakeClock
 
-ProcMem = namedtuple("ProcMem", "rss vms")
 
-
-def make_proc(pid, name, cpu_times, rss, mem_pct):
-    return SimpleNamespace(
-        info={
+class FakeProcess:
+    def __init__(self, pid, name, cpu_times=None, rss=100, memory_percent=1.0, deny=False):
+        self._deny = deny
+        self.info = {
             "pid": pid,
             "name": name,
             "username": "ubuntu",
-            "memory_info": ProcMem(rss, rss * 2),
-            "memory_percent": mem_pct,
+            "memory_percent": memory_percent,
+            "memory_info": SimpleNamespace(rss=rss),
+            "cpu_percent": 0.0,  # present per spec; ignored (cannot distinguish prime-0)
             "status": "running",
-            "num_threads": 4,
+            "num_threads": 3,
             "create_time": 1700000000.0,
             "cpu_times": cpu_times,
         }
-    )
 
-
-class DeniedProc:
     @property
     def info(self):
-        raise psutil.AccessDenied(pid=999)
+        if self._deny:
+            raise psutil.AccessDenied(pid=1, name="protected")
+        return self._info
+
+    @info.setter
+    def info(self, value):
+        self._info = value
 
 
-def _patch_processes(monkeypatch, procs):
-    monkeypatch.setattr(processes_mod.psutil, "process_iter", lambda fields: list(procs))
+def make_collector(processes, limits=None):
+    calls = {"scans": 0}
+
+    def process_iter():
+        calls["scans"] += 1
+        return list(processes)
+
+    return ProcessCollector(process_iter=process_iter), calls
 
 
-def test_first_pass_has_no_cpu_percent(monkeypatch):
-    procs = [make_proc(10, "python", (1.0, 1.0), 500, 1.0)]
-    _patch_processes(monkeypatch, procs)
-    summary = ProcessCollector().collect()
+def _ctx(limits, clock):
+    return CollectorContext(limits=limits, monotonic=clock, utc_now=lambda: "2026-12-06T00:00:00Z")
+
+
+async def test_first_scan_primes_cpu_percent_to_none():
+    processes = [FakeProcess(1, "init", cpu_times=(10.0, 2.0))]
+    collector, _ = make_collector(processes)
+    limits = LimitsSection(max_processes=30, process_refresh_seconds=5)
+    summary = await collector.collect(_ctx(limits, FakeClock(start=1000.0, step=5.0)))
     assert summary.total_processes == 1
-    assert summary.top_cpu[0].cpu_percent is None
-    assert summary.top_cpu[0].memory_rss_bytes == 500
+    assert summary.top_cpu[0].cpu_percent is None  # priming: never a fabricated 0.0
 
 
-def test_cpu_percent_from_baseline(monkeypatch):
-    procs = [make_proc(10, "python", (3.0, 2.0), 500, 1.0)]
-    _patch_processes(monkeypatch, procs)
-    collector = ProcessCollector()
-    collector._last_cpu = {10: (2.0, time.monotonic() - 1.0)}
-    summary = collector.collect()
-    # (5.0 - 2.0) ticks over 1 second -> 300% (multi-core semantics like htop)
-    assert summary.top_cpu[0].cpu_percent == 300.0
+async def test_second_scan_computes_cpu_percent():
+    processes = [FakeProcess(1, "busy", cpu_times=(10.0, 2.0))]
+    collector, _ = make_collector(processes)
+    limits = LimitsSection(max_processes=30, process_refresh_seconds=5)
+    ctx = _ctx(limits, FakeClock(start=1000.0, step=5.0))
+    await collector.collect(ctx)
+    processes[0]._info["cpu_times"] = (15.0, 2.0)  # +5s of cpu over a 5s window
+    summary = await collector.collect(ctx)
+    assert summary.top_cpu[0].cpu_percent == 100.0
 
 
-def test_permission_errors_are_skipped(monkeypatch):
-    procs = [DeniedProc(), make_proc(10, "init", (0.0, 0.0), 100, 0.1)]
-    _patch_processes(monkeypatch, procs)
-    summary = ProcessCollector().collect()
-    assert summary.total_processes == 1
-    assert summary.top_cpu[0].pid == 10
-
-
-def test_sorting_and_limits(monkeypatch):
-    procs = [
-        make_proc(1, "idle-proc", (0.0, 0.0), 100, 0.5),
-        make_proc(2, "cpu-hog", (5.0, 5.0), 200, 2.0),
-        make_proc(3, "mem-hog", (0.0, 0.0), 900, 9.0),
+async def test_top_cpu_sorted_desc_and_capped():
+    processes = [
+        FakeProcess(1, "idle", cpu_times=(1.0, 0.0), rss=10),
+        FakeProcess(2, "busy", cpu_times=(2.0, 0.0), rss=20),
+        FakeProcess(3, "medium", cpu_times=(1.5, 0.0), rss=30),
+        FakeProcess(4, "quiet", cpu_times=(1.1, 0.0), rss=40),
     ]
-    _patch_processes(monkeypatch, procs)
-    collector = ProcessCollector(max_processes=2)
-    now = time.monotonic()
-    collector._last_cpu = {1: (0.0, now - 1.0), 2: (0.0, now - 1.0), 3: (0.0, now - 1.0)}
-    summary = collector.collect()
-    # cpu-hog: 10 ticks over 1s -> 1000%; others 0%.
-    assert summary.top_cpu[0].pid == 2
-    assert summary.top_cpu[0].cpu_percent == 1000.0
-    assert summary.top_cpu[1].pid == 1
-    assert [r.pid for r in summary.top_memory] == [3, 2]
+    collector, _ = make_collector(processes)
+    limits = LimitsSection(max_processes=2, process_refresh_seconds=5)
+    ctx = _ctx(limits, FakeClock(start=1000.0, step=5.0))
+    await collector.collect(ctx)  # primes every pid
+    deltas = {1: 0.25, 2: 5.0, 3: 3.5, 4: 2.5}  # cpu seconds over a 5s window
+    for process in processes:
+        base = {1: 1.0, 2: 2.0, 3: 1.5, 4: 1.1}[process.info["pid"]]
+        process._info["cpu_times"] = (base + deltas[process.info["pid"]], 0.0)
+    summary = await collector.collect(ctx)
+    # busy=100%, medium=70% (capped at max_processes=2; idle/quiet dropped)
+    assert [record.pid for record in summary.top_cpu] == [2, 3]
+    assert len(summary.top_memory) == 2
 
 
-def test_refresh_reuses_last_summary(monkeypatch):
-    procs = [make_proc(10, "python", (1.0, 1.0), 500, 1.0)]
-    _patch_processes(monkeypatch, procs)
-    collector = ProcessCollector(max_processes=5, refresh_seconds=30)
-    first = collector.collect()
-    # A second call within the refresh window returns the same snapshot.
-    second = collector.collect()
-    assert second is first
+async def test_top_memory_sorted_by_rss():
+    processes = [
+        FakeProcess(1, "small", cpu_times=(1.0, 0.0), rss=100),
+        FakeProcess(2, "large", cpu_times=(1.0, 0.0), rss=900),
+        FakeProcess(3, "middle", cpu_times=(1.0, 0.0), rss=500),
+    ]
+    collector, _ = make_collector(processes)
+    limits = LimitsSection(max_processes=3, process_refresh_seconds=5)
+    ctx = _ctx(limits, FakeClock(start=1000.0, step=5.0))
+    await collector.collect(ctx)
+    summary = await collector.collect(ctx)
+    assert [record.memory_rss_bytes for record in summary.top_memory] == [900, 500, 100]
 
 
-def test_no_secrets_in_records(monkeypatch):
-    procs = [make_proc(10, "python", (1.0, 1.0), 500, 1.0)]
-    _patch_processes(monkeypatch, procs)
-    summary = ProcessCollector().collect()
-    record = summary.top_cpu[0].model_dump()
-    for forbidden in ("cmdline", "environ", "cwd", "connections"):
-        assert forbidden not in record
+async def test_access_denied_skipped_but_counted():
+    processes = [
+        FakeProcess(1, "ok", cpu_times=(1.0, 0.0)),
+        FakeProcess(2, "secret", deny=True),
+        FakeProcess(3, "also-ok", cpu_times=(1.0, 0.0)),
+    ]
+    collector, calls = make_collector(processes)
+    limits = LimitsSection(max_processes=30, process_refresh_seconds=5)
+    summary = await collector.collect(_ctx(limits, FakeClock(start=1000.0, step=5.0)))
+    assert summary.total_processes == 2  # denied process skipped silently
+    assert summary.top_cpu[0].name != "secret"
+
+
+async def test_full_scan_refreshes_on_cadence_and_caches_between():
+    processes = [FakeProcess(1, "init", cpu_times=(10.0, 2.0))]
+    collector, calls = make_collector(processes)
+    limits = LimitsSection(max_processes=30, process_refresh_seconds=5)
+    ctx = _ctx(limits, FakeClock(start=1000.0, step=1.0))
+
+    first = await collector.collect(ctx)  # t=1000: full scan
+    assert calls["scans"] == 1
+    cached = await collector.collect(ctx)  # t=1001..1004: fast tick, cached
+    assert calls["scans"] == 1
+    assert cached is first  # identical cached object, same collected_at
+    await collector.collect(ctx)  # t=1002
+    await collector.collect(ctx)  # t=1003
+    await collector.collect(ctx)  # t=1004
+    assert calls["scans"] == 1
+    await collector.collect(ctx)  # t=1005: refresh window elapsed
+    assert calls["scans"] == 2
+
+
+async def test_collected_at_is_wall_clock():
+    processes = [FakeProcess(1, "init", cpu_times=(10.0, 2.0))]
+    collector, _ = make_collector(processes)
+    limits = LimitsSection(max_processes=30, process_refresh_seconds=5)
+    ctx = _ctx(limits, FakeClock(start=1000.0, step=1.0))
+    ctx.utc_now = lambda: "2026-12-06T12:00:00Z"
+    summary = await collector.collect(ctx)
+    assert summary.collected_at == "2026-12-06T12:00:00Z"

@@ -1,28 +1,15 @@
-"""Metric collectors. Each collector returns models from app.models.telemetry
-and never lets a hardware/kernel limitation crash the agent."""
+"""Metric collectors.
 
-from app.collectors.cpu import CpuCollector
-from app.collectors.disk import DiskCollector
-from app.collectors.docker import DockerCollector
-from app.collectors.gpu import GpuCollector
-from app.collectors.memory import MemoryCollector
-from app.collectors.network import NetworkCollector
-from app.collectors.ollama import OllamaCollector
-from app.collectors.processes import ProcessCollector
-from app.collectors.system import SystemInfoCollector
-from app.collectors.temperature import TemperatureCollector, TemperatureSnapshot, pick_cpu_temperature
+Each collector is a small class exposing ``async def collect(ctx)`` returning
+a model from ``app.models.telemetry``, with all hardware/kernel access behind
+injectable reader functions (unit-testable without real Linux hardware).
 
-__all__ = [
-    "CpuCollector",
-    "DiskCollector",
-    "DockerCollector",
-    "GpuCollector",
-    "MemoryCollector",
-    "NetworkCollector",
-    "OllamaCollector",
-    "ProcessCollector",
-    "SystemInfoCollector",
-    "TemperatureCollector",
-    "TemperatureSnapshot",
-    "pick_cpu_temperature",
-]
+This package intentionally performs NO eager imports: ``app.collectors.docker``
+and ``app.collectors.ollama`` are optional modules owned by another agent and
+are looked up lazily by module name from the scheduler. Collectors import
+models (and only models plus shared plumbing) — never transport.
+"""
+
+from app.collectors.base import CollectorContext, RateSample, RateSampler
+
+__all__ = ["CollectorContext", "RateSample", "RateSampler"]

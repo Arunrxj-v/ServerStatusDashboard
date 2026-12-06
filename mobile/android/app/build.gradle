@@ -1,5 +1,8 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
+// Required to compile the Jetpack Glance widget (@Composable code) — matches
+// the root build.gradle's kotlin-compose-plugin-gradle-plugin:2.2.0 classpath.
+apply plugin: "org.jetbrains.kotlin.plugin.compose"
 apply plugin: "com.facebook.react"
 
 /**
@@ -116,4 +119,20 @@ dependencies {
     } else {
         implementation jscFlavor
     }
+
+    // Homelab Monitor native layer (widget, foreground monitoring service, bridge).
+    // glance 1.2.0 is the current stable on maven.google.com (1.2.2 does not exist);
+    // its API surface was verified against the published AAR.
+    implementation("androidx.glance:glance-appwidget:1.2.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+    implementation("androidx.datastore:datastore-preferences:1.1.7")
+    implementation("androidx.lifecycle:lifecycle-service:2.8.7")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // JVM unit tests for the pure model/parse/format layers (plain JUnit4).
+    // A REAL org.json implementation is required on the unit-test classpath:
+    // the android.jar stub throws "Method ... not mocked" for every call.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

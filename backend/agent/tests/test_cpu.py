@@ -1,75 +1,120 @@
-"""CPU sampling: delta math, first-sample honesty, per-core and time breakdown."""
+"""CPU collector: priming, per-core ordering, times folding, temp injection (case d)."""
 
-import time
-from collections import namedtuple
+from types import SimpleNamespace
 
-import pytest
-
-from app.collectors import cpu as cpu_mod
-from app.collectors.cpu import CpuCollector
-
-CoreTimes = namedtuple(
-    "CoreTimes", "user nice system idle iowait irq softirq steal"
-)
+from app.collectors.base import CollectorContext
+from app.collectors.cpu import CpuCollector, _parse_cpu_model
+from app.config import LimitsSection
 
 
-def _core(user, nice, system, idle, iowait):
-    return CoreTimes(user, nice, system, idle, iowait, 0, 0, 0)
+def _times(user=10.0, nice=5.0, system=5.0, idle=78.0, iowait=2.0):
+    return SimpleNamespace(user=user, nice=nice, system=system, idle=idle, iowait=iowait)
 
 
-OLD = [_core(100, 0, 50, 800, 50)] * 2
-# Per-core deltas: user +50, system +10, idle +80, iowait +10 -> total 150
-# busy delta = 60 -> 40% busy, idle 53.3%, user(with nice) 33.3%
-NEW = [_core(150, 0, 60, 880, 60)] * 2
+def _times_macos():
+    # macOS exposes no iowait at all.
+    return SimpleNamespace(user=12.0, nice=3.0, system=6.0, idle=79.0)
 
 
-def test_first_sample_is_not_a_valid_reading(monkeypatch):
-    collector = CpuCollector()
-    # Baseline was captured milliseconds ago inside __init__.
-    monkeypatch.setattr(cpu_mod.psutil, "cpu_times", lambda percpu=False: NEW)
-    metrics = collector.collect()
-    assert metrics.usage_percent is None
-    assert metrics.per_core is None
-    assert metrics.times is None
+def make_collector(
+    per_core=(10.0, 40.0, 20.0, 30.0),
+    times=None,
+    cpuinfo=None,
+    load=(1.0, 0.5, 0.25),
+):
+    calls = {"percent": 0}
+
+    def cpu_percent():
+        calls["percent"] += 1
+        return list(per_core)
+
+    collector = CpuCollector(
+        cpu_percent_percpu=cpu_percent,
+        cpu_times_percent=lambda: times if times is not None else _times(),
+        cpu_freq=lambda: SimpleNamespace(current=2500.0, min=1000.0, max=3200.0),
+        cpu_count=lambda logical: 8 if logical else 4,
+        load_average=lambda: list(load),
+        read_cpuinfo=lambda: cpuinfo,
+    )
+    return collector, calls
 
 
-def test_utilization_from_deltas(monkeypatch):
-    collector = CpuCollector()
-    collector._baseline = OLD
-    collector._baseline_at = time.monotonic() - 2.0
-    monkeypatch.setattr(cpu_mod.psutil, "cpu_times", lambda percpu=False: NEW)
-    metrics = collector.collect()
-    assert metrics.usage_percent == pytest.approx(40.0)
-    assert metrics.per_core == [pytest.approx(40.0)] * 2
-    assert metrics.times.user == pytest.approx(33.3, abs=0.15)
-    assert metrics.times.system == pytest.approx(6.7, abs=0.15)
-    assert metrics.times.idle == pytest.approx(53.3, abs=0.15)
-    assert metrics.times.iowait == pytest.approx(6.7, abs=0.15)
-    # Percentages of the measured window sum to 100.
-    total = metrics.times.user + metrics.times.system + metrics.times.idle + metrics.times.iowait
-    assert total == pytest.approx(100.0, abs=0.2)
+async def test_startup_priming_consumes_one_reading():
+    collector, calls = make_collector()
+    assert calls["percent"] == 1  # primed at construction
+    await collector.collect(CollectorContext())
+    assert calls["percent"] == 2
 
 
-def test_zero_delta_window_is_invalid(monkeypatch):
-    collector = CpuCollector()
-    collector._baseline = OLD
-    collector._baseline_at = time.monotonic() - 2.0
-    monkeypatch.setattr(cpu_mod.psutil, "cpu_times", lambda percpu=False: OLD)
-    metrics = collector.collect()
-    assert metrics.usage_percent is None
+async def test_per_core_ordering_preserved():
+    collector, _ = make_collector(per_core=(10.0, 40.0, 20.0, 30.0))
+    metrics = await collector.collect(CollectorContext())
+    assert metrics.per_core == [10.0, 40.0, 20.0, 30.0]  # /proc/stat order
+    assert metrics.usage_percent == 25.0  # mean of per-core
 
 
-def test_baseline_advances(monkeypatch):
-    collector = CpuCollector()
-    collector._baseline = OLD
-    collector._baseline_at = time.monotonic() - 2.0
-    monkeypatch.setattr(cpu_mod.psutil, "cpu_times", lambda percpu=False: NEW)
-    collector.collect()
-    assert collector._baseline is NEW
+async def test_identity_fields():
+    cpuinfo = "processor\t: 0\nmodel name\t: AMD Ryzen 3 3200G\nflags\t: avx\n"
+    collector, _ = make_collector(cpuinfo=cpuinfo)
+    metrics = await collector.collect(CollectorContext())
+    assert metrics.model_name == "AMD Ryzen 3 3200G"
+    assert metrics.architecture  # platform.machine(), e.g. arm64 / x86_64
+    assert metrics.logical_cores == 8
+    assert metrics.physical_cores == 4
+    assert metrics.frequency_mhz == 2500.0
+    assert metrics.frequency_min_mhz == 1000.0
+    assert metrics.frequency_max_mhz == 3200.0
+    assert metrics.load_average == [1.0, 0.5, 0.25]
 
 
-def test_static_fields_present():
-    collector = CpuCollector()
-    metrics = collector.collect()
-    assert metrics.logical_cores is None or metrics.logical_cores >= 1
-    assert metrics.load_average is None or len(metrics.load_average) == 3
+async def test_cpuinfo_unreadable_is_none():
+    collector, _ = make_collector(cpuinfo=None)
+    metrics = await collector.collect(CollectorContext())
+    assert metrics.model_name is None
+
+
+async def test_times_folds_nice_into_user():
+    collector, _ = make_collector(times=_times(user=10.0, nice=5.0, system=5.0, idle=78.0,
+                                               iowait=2.0))
+    metrics = await collector.collect(CollectorContext())
+    assert metrics.times is not None
+    assert metrics.times.user == 15.0  # user + nice per the contract
+    assert metrics.times.system == 5.0
+    assert metrics.times.idle == 78.0
+    assert metrics.times.iowait == 2.0
+
+
+async def test_times_iowait_none_when_platform_lacks_it():
+    collector, _ = make_collector(times=_times_macos())
+    metrics = await collector.collect(CollectorContext())
+    assert metrics.times.iowait is None  # honest null, not zero
+
+
+async def test_cpu_temperature_passed_by_scheduler():
+    collector, _ = make_collector()
+    ctx = CollectorContext(limits=LimitsSection())
+    ctx.cpu_temperature = 46.5
+    metrics = await collector.collect(ctx)
+    assert metrics.temperature_celsius == 46.5
+
+
+async def test_load_average_none_when_unavailable():
+    def broken():
+        raise NotImplementedError("no getloadavg")
+
+    collector = CpuCollector(
+        cpu_percent_percpu=lambda: [5.0],
+        cpu_times_percent=_times,
+        cpu_freq=lambda: None,
+        cpu_count=lambda logical: 1,
+        load_average=broken,
+        read_cpuinfo=lambda: None,
+    )
+    metrics = await collector.collect(CollectorContext())
+    assert metrics.load_average is None
+
+
+def test_parse_cpu_model_arm_fallback():
+    assert _parse_cpu_model("Model\t: Raspberry Pi 5\n") == "Raspberry Pi 5"
+    assert _parse_cpu_model("") is None
+    assert _parse_cpu_model("flags\t: avx\n") is None

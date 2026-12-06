@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-python:
+    name: Agent (ruff + pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - run: uv run ruff check .
+      - run: uv run pytest
+
+  gateway-python:
+    name: Gateway (ruff + pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      # The gateway depends on the agent package by path (shared contract).
+      - run: uv sync
+      - run: uv run ruff check .
+      - run: uv run pytest
+
+  mobile-js:
+    name: Mobile (tsc + jest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test -- --ci
+
+  android:
+    name: Android (gradle test + assembleDebug)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0" || true
+      - run: npm ci
+        working-directory: mobile
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew test assembleDebug --no-daemon
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: pip-audit (agent)
+        working-directory: backend/agent
+        run: |
+          uv sync
+          uv run pip install pip-audit
+          uv run pip-audit
+      - name: pip-audit (gateway)
+        working-directory: backend/gateway
+        run: |
+          uv sync
+          uv run pip install pip-audit
+          uv run pip-audit
+      - name: bandit
+        run: |
+          cd backend/agent && uv run pip install bandit && uv run bandit -r app -lll -iii
+          cd ../gateway && uv run pip install bandit && uv run bandit -r app -lll -iii
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm audit
+        working-directory: mobile
+        run: npm ci && npm audit --omit=dev || true
+      - name: Secret scan
+        run: |
+          # High-signal patterns only; test fixtures with fake tokens are excluded.
+          ! grep -rEn --include='*.py' --include='*.ts' --include='*.kt' --include='*.sh' \
+            -e 'AKIA[0-9A-Z]{16}' \
+            -e '-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY' \
+            . | grep -v -e '/tests/' -e '/test/' -e '__tests__' -e 'node_modules'

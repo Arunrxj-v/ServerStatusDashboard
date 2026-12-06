@@ -1,134 +1,215 @@
-"""Configuration loading: YAML, env overrides, validation, secret handling."""
+"""Config precedence, fail-fast validation, and credential handling (case f)."""
 
-from pathlib import Path
+import os
 
 import pytest
+import yaml
 
 from app.config import (
+    AgentConfig,
     ConfigError,
     load_agent_config,
     redacted_dict,
     validate_for_runtime,
 )
 
-YAML_BASIC = """
-agent:
-  node_id: hp-laptop
-  collection_interval_seconds: 3
-gateway:
-  url: https://home-server.tailnet.example
-  timeout_seconds: 4
-limits:
-  max_processes: 10
-"""
+
+def _write_config(path, data: dict) -> None:
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
-def test_defaults_without_yaml():
+def test_defaults_apply_without_yaml_or_env():
     config = load_agent_config(None, env={})
     assert config.agent.collection_interval_seconds == 2.0
-    assert config.collection.cpu is True
-    assert config.collection.ollama is True
-    assert config.security.token is None
+    assert config.limits.max_processes == 30
+    assert config.queue.max_pending == 300
+    assert config.retry.base_delay_seconds == 1.0
+    assert config.health.port == 9650
+    assert config.token is None
 
 
-def test_yaml_load(tmp_path: Path):
+def test_yaml_overrides_defaults(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text(YAML_BASIC)
+    _write_config(
+        path,
+        {
+            "agent": {"node_id": "yaml-node", "collection_interval_seconds": 5},
+            "limits": {"max_processes": 10},
+        },
+    )
     config = load_agent_config(path, env={})
-    assert config.agent.node_id == "hp-laptop"
-    assert config.agent.collection_interval_seconds == 3.0
-    assert config.gateway.url == "https://home-server.tailnet.example"
-    assert config.gateway.timeout_seconds == 4.0
+    assert config.agent.node_id == "yaml-node"
+    assert config.agent.collection_interval_seconds == 5
     assert config.limits.max_processes == 10
+    assert config.queue.max_pending == 300  # untouched default
 
 
-def test_env_overrides_yaml(tmp_path: Path):
+def test_env_overrides_yaml(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text(YAML_BASIC)
-    env = {"HOMELAB_AGENT_NODE_ID": "home-server", "HOMELAB_AGENT_MAX_PROCESSES": "20"}
-    config = load_agent_config(path, env=env)
-    assert config.agent.node_id == "home-server"
-    assert config.limits.max_processes == 20
-
-
-def test_env_boolean_coercion():
-    env = {"HOMELAB_AGENT_VERIFY_TLS": "false", "HOMELAB_AGENT_COLLECT_GPU": "0"}
-    config = load_agent_config(None, env=env)
-    assert config.security.verify_tls is False
+    _write_config(path, {"agent": {"node_id": "yaml-node", "heartbeat_seconds": 20}})
+    config = load_agent_config(
+        path,
+        env={
+            "HOMELAB_AGENT_NODE_ID": "env-node",
+            "HOMELAB_AGENT_HEARTBEAT_SECONDS": "45",
+            "HOMELAB_AGENT_COLLECT_GPU": "false",
+        },
+    )
+    assert config.agent.node_id == "env-node"
+    assert config.agent.heartbeat_seconds == 45.0
     assert config.collection.gpu is False
+    assert config.collection.memory is True  # untouched default
 
 
-def test_invalid_boolean_raises():
-    with pytest.raises(ConfigError):
-        load_agent_config(None, env={"HOMELAB_AGENT_VERIFY_TLS": "maybe"})
+def test_env_skip_filesystems_comma_parsing(tmp_path):
+    config = load_agent_config(None, env={"HOMELAB_AGENT_SKIP_FILESYSTEMS": " zfs, apfs ,"})
+    assert config.limits.skip_filesystems == ["zfs", "apfs"]
 
 
-def test_invalid_node_id_rejected():
-    with pytest.raises(ConfigError):
-        load_agent_config(None, env={"HOMELAB_AGENT_NODE_ID": "HP Laptop"})
-
-
-def test_interval_lower_bound():
-    with pytest.raises(ConfigError):
-        load_agent_config(None, env={"HOMELAB_AGENT_COLLECTION_INTERVAL_SECONDS": "0.1"})
-
-
-def test_unknown_yaml_keys_are_ignored(tmp_path: Path):
+def test_unknown_key_fails_fast(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text("agent:\n  node_id: x\n  typo_key: 1\nbogus_section: {}\n")
-    config = load_agent_config(path, env={})
-    assert config.agent.node_id == "x"
+    _write_config(path, {"limits": {"max_processes": 10, "bogus": 1}})
+    with pytest.raises(ConfigError) as excinfo:
+        load_agent_config(path, env={})
+    assert "unknown key 'bogus'" in str(excinfo.value)
 
 
-def test_token_file(tmp_path: Path):
-    token_path = tmp_path / "token"
-    token_path.write_text("file-secret\n")
-    config = load_agent_config(
-        None,
-        env={"HOMELAB_AGENT_TOKEN_FILE": str(token_path)},
-    )
-    assert config.security.token == "file-secret"
+def test_unknown_section_fails_fast(tmp_path):
+    path = tmp_path / "config.yaml"
+    _write_config(path, {"mystery": {"a": 1}})
+    with pytest.raises(ConfigError) as excinfo:
+        load_agent_config(path, env={})
+    assert "mystery" in str(excinfo.value)
 
 
-def test_runtime_validation_requires_node_id():
-    config = load_agent_config(None, env={})
+def test_bad_value_fails_fast(tmp_path):
+    path = tmp_path / "config.yaml"
+    _write_config(path, {"agent": {"collection_interval_seconds": "abc"}})
+    with pytest.raises(ConfigError) as excinfo:
+        load_agent_config(path, env={})
+    assert "collection_interval_seconds" in str(excinfo.value)
+
+
+def test_non_mapping_section_fails_fast(tmp_path):
+    path = tmp_path / "config.yaml"
+    _write_config(path, {"agent": 5})
     with pytest.raises(ConfigError):
-        validate_for_runtime(config)
+        load_agent_config(path, env={})
 
 
-def test_runtime_validation_requires_https(tmp_path: Path):
-    config = load_agent_config(
-        None,
-        env={"HOMELAB_AGENT_NODE_ID": "n", "HOMELAB_AGENT_GATEWAY_URL": "http://gw.example"},
-    )
-    with pytest.raises(ConfigError, match="HTTPS"):
-        validate_for_runtime(config)
+def test_gateway_url_must_be_http_s(tmp_path):
+    path = tmp_path / "config.yaml"
+    _write_config(path, {"gateway": {"url": "ftp://home-server.example"}})
+    with pytest.raises(ConfigError) as excinfo:
+        load_agent_config(path, env={})
+    assert "http(s)" in str(excinfo.value)
 
 
-def test_runtime_validation_allows_local_http():
+def test_gateway_plain_http_only_for_loopback(tmp_path):
+    path = tmp_path / "config.yaml"
+    _write_config(path, {"gateway": {"url": "http://home-server.example"}})
+    with pytest.raises(ConfigError):
+        load_agent_config(path, env={})
+    _write_config(path, {"gateway": {"url": "http://127.0.0.1:8000"}})
+    config = load_agent_config(path, env={})
+    assert config.gateway.url == "http://127.0.0.1:8000"
+
+
+def test_node_id_pattern_enforced():
+    with pytest.raises(ConfigError):
+        load_agent_config(None, env={"HOMELAB_AGENT_NODE_ID": "HP LAPTOP"})
+    config = load_agent_config(None, env={"HOMELAB_AGENT_NODE_ID": "hp-laptop_2"})
+    assert config.agent.node_id == "hp-laptop_2"
+
+
+def test_token_never_comes_from_yaml(tmp_path):
+    path = tmp_path / "config.yaml"
+    _write_config(path, {"security": {"token": "leaked"}})
+    with pytest.raises(ConfigError) as excinfo:
+        load_agent_config(path, env={})
+    assert "unknown key 'token'" in str(excinfo.value)
+
+
+def test_token_env_beats_token_file(tmp_path):
+    token_file = tmp_path / "token"
+    token_file.write_text("file-secret", encoding="utf-8")
+    os.chmod(token_file, 0o600)
     config = load_agent_config(
         None,
         env={
-            "HOMELAB_AGENT_NODE_ID": "n",
-            "HOMELAB_AGENT_GATEWAY_URL": "http://127.0.0.1:8000",
-            "HOMELAB_AGENT_TOKEN": "t",
+            "HOMELAB_AGENT_TOKEN": "env-secret",
+            "HOMELAB_AGENT_TOKEN_FILE": str(token_file),
+        },
+    )
+    assert config.token == "env-secret"
+
+
+def test_token_file_read_with_strict_mode(tmp_path, caplog):
+    token_file = tmp_path / "token"
+    token_file.write_text("file-secret", encoding="utf-8")
+    os.chmod(token_file, 0o600)
+    with caplog.at_level("WARNING"):
+        config = load_agent_config(None, env={"HOMELAB_AGENT_TOKEN_FILE": str(token_file)})
+    assert config.token == "file-secret"
+    assert "0600" not in caplog.text  # no warning for a tight mode
+
+
+def test_token_file_loose_mode_warns(tmp_path, caplog):
+    token_file = tmp_path / "token"
+    token_file.write_text("file-secret", encoding="utf-8")
+    os.chmod(token_file, 0o644)
+    with caplog.at_level("WARNING"):
+        config = load_agent_config(None, env={"HOMELAB_AGENT_TOKEN_FILE": str(token_file)})
+    assert config.token == "file-secret"
+    assert "chmod 600" in caplog.text
+
+
+def test_missing_token_file_is_not_fatal():
+    config = load_agent_config(
+        None, env={"HOMELAB_AGENT_TOKEN_FILE": "/nonexistent/path/token"}
+    )
+    assert config.token is None
+
+
+def test_runtime_validation_requires_identity_and_token():
+    config = load_agent_config(None, env={})
+    with pytest.raises(ConfigError):
+        validate_for_runtime(config)
+    config = load_agent_config(
+        None,
+        env={
+            "HOMELAB_AGENT_NODE_ID": "ok-node",
+            "HOMELAB_AGENT_GATEWAY_URL": "https://gw.example",
+        },
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        validate_for_runtime(config)
+    assert "token" in str(excinfo.value)
+    config = load_agent_config(
+        None,
+        env={
+            "HOMELAB_AGENT_NODE_ID": "ok-node",
+            "HOMELAB_AGENT_GATEWAY_URL": "https://gw.example",
+            "HOMELAB_AGENT_TOKEN": "secret",
         },
     )
     validate_for_runtime(config)
 
 
-def test_runtime_requires_token_when_auth_enabled():
-    config = load_agent_config(
-        None,
-        env={
-            "HOMELAB_AGENT_NODE_ID": "n",
-            "HOMELAB_AGENT_GATEWAY_URL": "https://gw.example",
-        },
-    )
-    with pytest.raises(ConfigError, match="token"):
-        validate_for_runtime(config)
+def test_hostname_auto_resolves(base_config):
+    base_config.agent.hostname = "auto"
+    assert base_config.resolved_hostname()  # machine hostname, non-empty
+    base_config.agent.hostname = "my-override"
+    assert base_config.resolved_hostname() == "my-override"
 
 
 def test_redacted_dict_hides_token(base_config):
     data = redacted_dict(base_config)
-    assert data["security"]["token"] == "<redacted>"
+    assert data["token"] == "<redacted>"
+    assert "unit-test-secret" not in str(data)
+
+
+def test_extra_env_forbids_unknown_keys_nowhere_needed():
+    # Sanity: a fully-default AgentConfig is constructible and consistent.
+    config = AgentConfig()
+    assert config.security.verify_tls is True

@@ -1,83 +1,108 @@
-"""GPU collectors: NVIDIA CSV parsing, AMD sysfs, Intel honesty policy."""
+"""GPU collector: amdgpu sysfs, nvidia-smi parsing, honest empty list on macOS."""
 
-import subprocess
+from pathlib import Path
 
-from app.collectors import gpu as gpu_mod
+from app.collectors.base import CollectorContext
 from app.collectors.gpu import GpuCollector
-
-NVIDIA_CSV = "0, NVIDIA GeForce RTX 3060, 37, 42, 2048, 12288, 105.2\n"
-
-
-def test_nvidia_parsed(monkeypatch):
-    monkeypatch.setattr(gpu_mod.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
-    monkeypatch.setattr(
-        gpu_mod.subprocess,
-        "run",
-        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=NVIDIA_CSV),
-    )
-    gpus = GpuCollector().collect()
-    assert len(gpus) == 1
-    gpu = gpus[0]
-    assert gpu.vendor == "nvidia"
-    assert gpu.model == "NVIDIA GeForce RTX 3060"
-    assert gpu.utilization_percent == 37.0
-    assert gpu.temperature_celsius == 42.0
-    assert gpu.memory_used_bytes == 2048 * 1048576
-    assert gpu.memory_total_bytes == 12288 * 1048576
-    assert gpu.power_watts == 105.2
+from app.config import LimitsSection
 
 
-def test_nvidia_na_values_are_none(monkeypatch):
-    monkeypatch.setattr(gpu_mod.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
-    csv_line = "0, GPU X, [N/A], [N/A], 0, 4096, [N/A]\n"
-    monkeypatch.setattr(
-        gpu_mod.subprocess,
-        "run",
-        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=csv_line),
-    )
-    gpus = GpuCollector().collect()
-    assert gpus[0].utilization_percent is None
-    assert gpus[0].temperature_celsius is None
-    assert gpus[0].power_watts is None
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
-def test_no_nvidia_binary_is_not_an_error(monkeypatch):
-    monkeypatch.setattr(gpu_mod.shutil, "which", lambda name: None)
-    gpus = GpuCollector(drm_base="/nonexistent").collect()
-    assert gpus == []
+def _amd_tree(tmp_path, vendor="0x1002", busy="42", temp="55000", power="120000000"):
+    device = tmp_path / "drm" / "card0" / "device"
+    _write(device / "vendor", vendor + "\n")
+    _write(device / "gpu_busy_percent", busy + "\n")
+    _write(device / "product_name", "Radeon RX 6600\n")
+    _write(device / "mem_info_vram_used", "1000\n")
+    _write(device / "mem_info_vram_total", "8000\n")
+    if temp is not None:
+        _write(device / "hwmon" / "hwmon0" / "temp1_input", temp + "\n")
+    if power is not None:
+        _write(device / "hwmon" / "hwmon0" / "power1_average", power + "\n")
 
 
-def _make_amd_card(base):
-    device = base / "card0" / "device"
-    (device / "hwmon" / "hwmon0").mkdir(parents=True)
-    (device / "vendor").write_text("0x1002")
-    (device / "product_name").write_text("AMD Radeon RX 5600 XT")
-    (device / "gpu_busy_percent").write_text("37")
-    (device / "mem_info_vram_used").write_text("1000000000")
-    (device / "mem_info_vram_total").write_text("6000000000")
-    (device / "hwmon" / "hwmon0" / "temp1_input").write_text("55000")
-    (device / "hwmon" / "hwmon0" / "power1_average").write_text("75000000")
+def _ctx(clock=None):
+    return CollectorContext(limits=LimitsSection(), monotonic=clock or (lambda: 100.0))
 
 
-def test_amd_sysfs_parsed(monkeypatch, tmp_path):
-    monkeypatch.setattr(gpu_mod.shutil, "which", lambda name: None)
-    _make_amd_card(tmp_path)
-    gpus = GpuCollector(drm_base=str(tmp_path), refresh_seconds=1).collect()
+async def test_no_gpu_interfaces_yields_empty_list(tmp_path):
+    # macOS dev machine: no drm tree, no nvidia-smi -> [], never fabricated.
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: None)
+    assert await collector.collect(_ctx()) == []
+
+
+async def test_amdgpu_parsed_from_sysfs(tmp_path):
+    _amd_tree(tmp_path)
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: None)
+    gpus = await collector.collect(_ctx())
     assert len(gpus) == 1
     gpu = gpus[0]
     assert gpu.vendor == "amd"
-    assert gpu.model == "AMD Radeon RX 5600 XT"
-    assert gpu.utilization_percent == 37.0
+    assert gpu.model == "Radeon RX 6600"
+    assert gpu.utilization_percent == 42.0
     assert gpu.temperature_celsius == 55.0
-    assert gpu.memory_used_bytes == 1_000_000_000
-    assert gpu.memory_total_bytes == 6_000_000_000
-    assert gpu.power_watts == 75.0
+    assert gpu.memory_used_bytes == 1000
+    assert gpu.memory_total_bytes == 8000
+    assert gpu.power_watts == 120.0
 
 
-def test_unmeasurable_intel_card_omitted(monkeypatch, tmp_path):
-    monkeypatch.setattr(gpu_mod.shutil, "which", lambda name: None)
-    device = tmp_path / "card0" / "device"
-    device.mkdir(parents=True)
-    (device / "vendor").write_text("0x8086")  # Intel, but nothing readable
-    gpus = GpuCollector(drm_base=str(tmp_path)).collect()
-    assert gpus == []
+async def test_non_amd_vendor_ignored(tmp_path):
+    _amd_tree(tmp_path, vendor="0x8086")  # Intel iGPU: outside this collector's scope
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: None)
+    assert await collector.collect(_ctx()) == []
+
+
+async def test_nvidia_parsed_from_fixed_query_output(tmp_path):
+    async def query(binary):
+        assert binary == "/usr/bin/nvidia-smi"
+        return (
+            "NVIDIA GeForce RTX 3060, 35, 60, 6000, 12000, 115.5\n"
+            "NVIDIA GeForce RTX 3060, [Not Supported], 61, 6100, 12000, [Not Supported]\n"
+        )
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
+                             nvidia_query=query)
+    gpus = await collector.collect(_ctx())
+    assert [gpu.vendor for gpu in gpus] == ["nvidia", "nvidia"]
+    first, second = gpus
+    assert first.model == "NVIDIA GeForce RTX 3060"
+    assert first.utilization_percent == 35.0
+    assert first.temperature_celsius == 60.0
+    assert first.memory_used_bytes == 6000 * 1048576
+    assert first.memory_total_bytes == 12000 * 1048576
+    assert first.power_watts == 115.5
+    assert second.utilization_percent is None  # "[Not Supported]" -> null
+    assert second.power_watts is None
+
+
+async def test_nvidia_query_failure_yields_empty(tmp_path):
+    async def query(binary):
+        return None
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
+                             nvidia_query=query)
+    assert await collector.collect(_ctx()) == []
+
+
+async def test_results_cached_within_refresh_window(tmp_path):
+    _amd_tree(tmp_path)
+    calls = {"count": 0}
+
+    def read_text(path):
+        calls["count"] += 1
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: None, read_text=read_text)
+    first = await collector.collect(_ctx())
+    second = await collector.collect(_ctx())  # static clock: still within refresh
+    assert second is first
+    baseline = calls["count"]
+    await collector.collect(_ctx())
+    assert calls["count"] == baseline  # served from cache, no re-read

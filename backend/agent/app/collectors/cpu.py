@@ -1,89 +1,115 @@
-"""CPU collector: utilization (overall + per-core), frequency, load, model info.
+"""CPU collector: utilization (overall + per-core), frequency, load, identity.
 
-Utilization is computed from cpu_times deltas against a stored baseline.
-The first sample after startup is never reported as a utilization reading:
-a delta window shorter than _MIN_VALID_ELAPSED_SECONDS yields None instead
-of a fabricated 0%.
+``psutil.cpu_percent(percpu=True, interval=None)`` measures against the last
+call, so the collector primes it once at startup (construction); the first
+collected sample is then measured over a real window. ``cpu_times_percent``
+is primed the same way. ``nice`` is folded into ``user`` per the telemetry
+contract; ``iowait`` is absent on some platforms (macOS) and reported as
+None there.
+
+The CPU temperature is NOT re-read here: the scheduler passes the temperature
+collector's best CPU reading in via ``ctx.cpu_temperature``.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import platform
-import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import psutil
 
+from app.collectors.base import CollectorContext
 from app.models.telemetry import CpuMetrics, CpuTimesPercent
 
 _log = logging.getLogger("homelab.agent.cpu")
 
-_MIN_VALID_ELAPSED_SECONDS = 0.5
+
+def _default_cpu_percent_percpu() -> list[float]:
+    return psutil.cpu_percent(percpu=True, interval=None)
 
 
-def _read_cpu_model() -> str | None:
-    """CPU model string from /proc/cpuinfo (Linux). None when not available."""
+def _default_cpu_times_percent() -> Any:
+    return psutil.cpu_times_percent(interval=None)
+
+
+def _default_cpu_freq() -> Any:
+    return psutil.cpu_freq()
+
+
+def _default_cpu_count(logical: bool) -> int | None:
+    return psutil.cpu_count(logical=logical)
+
+
+def _default_load_average() -> list[float]:
+    # Guarded getattr: some platforms (Windows) have no os.getloadavg at all.
+    getter = getattr(os, "getloadavg", None)
+    if getter is None:
+        raise NotImplementedError("os.getloadavg unavailable on this platform")
+    return [float(value) for value in getter()]
+
+
+def _default_read_cpuinfo() -> str | None:
+    """/proc/cpuinfo contents, or None where unreadable (macOS, containers)."""
     try:
-        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if line.startswith("model name") and ":" in line:
-                    value = line.split(":", 1)[1].strip()
-                    if value:
-                        return value
-                elif line.startswith("Model") and ":" in line:
-                    # ARM (e.g. Raspberry Pi) exposes "Model" instead.
-                    value = line.split(":", 1)[1].strip()
-                    if value:
-                        return value
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
     except OSError:
         return None
+
+
+def _parse_cpu_model(cpuinfo: str | None) -> str | None:
+    """CPU model string from /proc/cpuinfo; discovered, never assumed."""
+    if not cpuinfo:
+        return None
+    for line in cpuinfo.splitlines():
+        if line.startswith("model name") and ":" in line:
+            value = line.split(":", 1)[1].strip()
+            if value:
+                return value
+        elif line.startswith("Model") and ":" in line:
+            # ARM (e.g. Raspberry Pi) exposes "Model" instead.
+            value = line.split(":", 1)[1].strip()
+            if value:
+                return value
     return None
 
 
-def _delta(old: Any, new: Any, field: str) -> float:
-    return max(0.0, float(getattr(new, field, 0.0) or 0.0) - float(getattr(old, field, 0.0) or 0.0))
-
-
 class CpuCollector:
-    def __init__(self) -> None:
-        self._model_name = _read_cpu_model()
-        self._arch = platform.machine() or None
-        try:
-            self._logical = psutil.cpu_count(logical=True)
-        except Exception:  # noqa: BLE001 - defensive: never fail agent startup
-            self._logical = None
-        try:
-            self._physical = psutil.cpu_count(logical=False)
-        except Exception:  # noqa: BLE001
-            self._physical = None
-        try:
-            self._baseline: Sequence[Any] | None = psutil.cpu_times(percpu=True)
-            self._baseline_at = time.monotonic()
-        except Exception:  # noqa: BLE001
-            self._baseline = None
-            self._baseline_at = 0.0
+    """Collects CpuMetrics. All system access is injectable for tests."""
 
-    def collect(self) -> CpuMetrics:
-        current: Sequence[Any] | None = None
-        try:
-            current = psutil.cpu_times(percpu=True)
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("cpu_times failed: %s", exc)
+    def __init__(
+        self,
+        *,
+        cpu_percent_percpu: Callable[[], Sequence[float]] = _default_cpu_percent_percpu,
+        cpu_times_percent: Callable[[], Any] = _default_cpu_times_percent,
+        cpu_freq: Callable[[], Any] = _default_cpu_freq,
+        cpu_count: Callable[[bool], int | None] = _default_cpu_count,
+        load_average: Callable[[], list[float]] = _default_load_average,
+        read_cpuinfo: Callable[[], str | None] = _default_read_cpuinfo,
+    ) -> None:
+        self._cpu_percent_percpu = cpu_percent_percpu
+        self._cpu_times_percent = cpu_times_percent
+        self._cpu_freq = cpu_freq
+        self._cpu_count = cpu_count
+        self._load_average = load_average
+        self._model_name = _parse_cpu_model(read_cpuinfo())
+        self._architecture = platform.machine() or None
+        self._logical = _guarded(cpu_count, logical=True)
+        self._physical = _guarded(cpu_count, logical=False)
+        # Priming: both percent APIs measure since their previous call, so
+        # the first collected sample must not be a since-startup artifact.
+        _guarded(cpu_percent_percpu)
+        _guarded(cpu_times_percent)
 
-        usage: float | None = None
-        per_core: list[float] | None = None
-        times: CpuTimesPercent | None = None
-        if current is not None and self._baseline:
-            elapsed = time.monotonic() - self._baseline_at
-            usage, per_core, times = self._compute(self._baseline, current, elapsed)
-            self._baseline = current
-            self._baseline_at = time.monotonic()
-
+    async def collect(self, ctx: CollectorContext) -> CpuMetrics:
+        per_core = self._per_core()
+        usage = _mean(per_core)
         return CpuMetrics(
             model_name=self._model_name,
-            architecture=self._arch,
+            architecture=self._architecture,
             logical_cores=self._logical,
             physical_cores=self._physical,
             usage_percent=usage,
@@ -91,63 +117,77 @@ class CpuCollector:
             frequency_mhz=self._frequency("current"),
             frequency_min_mhz=self._frequency("min"),
             frequency_max_mhz=self._frequency("max"),
-            load_average=self._load_average(),
-            temperature_celsius=None,  # injected by TelemetryCollector from temperature readings
-            times=times,
+            load_average=self._load(),
+            temperature_celsius=ctx.cpu_temperature,
+            times=self._times(),
         )
 
-    def _compute(
-        self, old: Sequence[Any], new: Sequence[Any], elapsed: float
-    ) -> tuple[float | None, list[float] | None, CpuTimesPercent | None]:
-        if elapsed < _MIN_VALID_ELAPSED_SECONDS or not old or not new or len(old) != len(new):
-            return None, None, None
+    def _per_core(self) -> list[float] | None:
+        """Per-core percentages in /proc/stat order (psutil preserves it)."""
+        try:
+            values = list(self._cpu_percent_percpu())
+        except Exception as exc:  # noqa: BLE001 - field-level honesty, scheduler guards the rest
+            _log.warning("cpu_percent failed: %s", exc)
+            return None
+        if not values:
+            return None
+        return [round(float(value), 1) for value in values]
 
-        fields = [f for f in old[0]._fields if f in new[0]._fields]
-        per_core_usage: list[float] = []
-        agg = {f: 0.0 for f in fields}
-        total_all = 0.0
-
-        for o, n in zip(old, new, strict=False):
-            deltas = {f: _delta(o, n, f) for f in fields}
-            total = sum(deltas.values())
-            total_all += total
-            for f in fields:
-                agg[f] += deltas[f]
-            # A core that produced no ticks in the window measured zero activity.
-            if total > 0:
-                busy = total - deltas.get("idle", 0.0) - deltas.get("iowait", 0.0)
-                per_core_usage.append(round(busy / total * 100.0, 1))
-            else:
-                per_core_usage.append(0.0)
-
-        if total_all <= 0.0:
-            return None, None, None
-
-        idle = agg.get("idle", 0.0)
-        iowait = agg.get("iowait", 0.0)
-        usage = round((total_all - idle - iowait) / total_all * 100.0, 1)
-        times = CpuTimesPercent(
-            user=round((agg.get("user", 0.0) + agg.get("nice", 0.0)) / total_all * 100.0, 1),
-            system=round(agg.get("system", 0.0) / total_all * 100.0, 1),
-            idle=round(idle / total_all * 100.0, 1),
-            iowait=round(iowait / total_all * 100.0, 1),
+    def _times(self) -> CpuTimesPercent | None:
+        """Percent of measured ticks, nice folded into user (contract)."""
+        try:
+            times = self._cpu_times_percent()
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("cpu_times_percent failed: %s", exc)
+            return None
+        if times is None:
+            return None
+        user = _field(times, "user")
+        nice = _field(times, "nice")
+        system = _field(times, "system")
+        idle = _field(times, "idle")
+        iowait = _field(times, "iowait")  # absent on macOS -> None
+        if user is None and system is None and idle is None:
+            return None
+        folded = user + nice if user is not None and nice is not None else user
+        return CpuTimesPercent(
+            user=round(folded, 1) if folded is not None else None,
+            system=round(system, 1) if system is not None else None,
+            idle=round(idle, 1) if idle is not None else None,
+            iowait=round(iowait, 1) if iowait is not None else None,
         )
-        return usage, per_core_usage, times
 
     def _frequency(self, attribute: str) -> float | None:
         try:
-            freq = psutil.cpu_freq()
-        except Exception:  # noqa: BLE001 - not supported on all platforms
-            return None
-        if freq is None:
+            freq = self._cpu_freq()
+        except Exception as exc:  # noqa: BLE001 - not supported on all platforms
+            _log.debug("cpu_freq failed: %s", exc)
             return None
         value = getattr(freq, attribute, None)
-        if not value:
-            return None
-        return round(float(value), 1)
+        # Some platforms report 0.0 for min/max, which means "unknown".
+        return round(float(value), 1) if value else None
 
-    def _load_average(self) -> list[float] | None:
+    def _load(self) -> list[float] | None:
         try:
-            return [round(float(x), 2) for x in psutil.getloadavg()]
+            return [round(value, 2) for value in self._load_average()]
         except (NotImplementedError, OSError, AttributeError):
             return None
+
+
+def _mean(values: list[float] | None) -> float | None:
+    if not values:
+        return None
+    return round(sum(values) / len(values), 1)
+
+
+def _field(times: Any, name: str) -> float | None:
+    value = getattr(times, name, None)
+    return float(value) if value is not None else None
+
+
+def _guarded(function: Callable, *args: Any, **kwargs: Any) -> Any | None:
+    try:
+        return function(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - never fail agent startup on hardware
+        _log.debug("%s failed: %s", getattr(function, "__name__", function), exc)
+        return None

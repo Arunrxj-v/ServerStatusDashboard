@@ -1,3 +1,18 @@
 <resources>
     <string name="app_name">HomelabMonitor</string>
+
+    <!-- Widget -->
+    <string name="widget_loading_text">Homelab Monitor — waiting for first update</string>
+    <string name="widget_description">CPU, RAM and honest freshness for both machines at a glance</string>
+
+    <!-- Monitoring foreground notification -->
+    <string name="notif_channel_name">Homelab monitoring</string>
+    <string name="notif_channel_description">Shows the live state of gateway monitoring and the widget update source</string>
+    <string name="notif_title">Homelab monitoring</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="notif_state_starting">Connecting to gateway…</string>
+    <string name="notif_state_live">Live — updated %1$s</string>
+    <string name="notif_state_reconnecting">Reconnecting to gateway…</string>
+    <string name="notif_state_fallback">Fallback: updating every %1$d min</string>
+    <string name="notif_worker_refreshing">Homelab Monitor — refreshing…</string>
 </resources>

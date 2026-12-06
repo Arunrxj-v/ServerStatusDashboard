@@ -34,6 +34,37 @@ limits:
   max_processes: 30
   process_refresh_seconds: 5
   max_payload_bytes: 262144
+  # Pseudo/virtual filesystems excluded from storage[] (snap squashfs mounts,
+  # container overlays, and macOS dev mounts are all covered by this set).
+  skip_filesystems:
+    - tmpfs
+    - devtmpfs
+    - proc
+    - sysfs
+    - cgroup
+    - cgroup2
+    - squashfs
+    - squashfuse
+    - iso9660
+    - overlay
+    - overlayfs
+    - ramfs
+    - efivarfs
+    - devpts
+    - mqueue
+    - shm
+    - autofs
+    - tracefs
+    - debugfs
+    - fuse.sshfs
+    - nsfs
+    - pstore
+    - binder
+    - bpf
+    - configfs
+    - securityfs
+    - fdescfs
+    - devfs
 
 security:
   authentication_enabled: true

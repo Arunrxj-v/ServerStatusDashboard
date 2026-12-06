@@ -37,6 +37,17 @@ SERVICES = [
         },
     },
 ]
+TASKS = [
+    {"ServiceID": "service12345678", "DesiredState": "running"},
+    {"ServiceID": "service12345678", "DesiredState": "running"},
+    {"ServiceID": "service12345678", "DesiredState": "shutdown"},
+    {"ServiceID": "global0000000000", "DesiredState": "running"},
+]
+STATS = {
+    "cpu_stats": {"cpu_usage": {"total_usage": 300}, "system_cpu_usage": 1300, "online_cpus": 2},
+    "precpu_stats": {"cpu_usage": {"total_usage": 100}, "system_cpu_usage": 1000},
+    "memory_stats": {"usage": 50_000_000, "stats": {"inactive_file": 10_000_000}},
+}
 CONTAINERS = [
     {"Id": "abcdef1234567890", "Names": ["/nginx"], "Image": "nginx:latest", "State": "running",
      "Status": "Up 2 hours (healthy)", "Created": 1700000000},
@@ -79,6 +90,8 @@ def test_docker_inventory_parsed():
         (200, CONTAINERS),
         (200, NODES),
         (200, SERVICES),
+        (200, TASKS),
+        (200, STATS),
     ]
     collector = DockerCollector(connection_factory=lambda: FakeConnection(script))
     info = collector.collect()
@@ -96,18 +109,22 @@ def test_docker_inventory_parsed():
     assert info.containers[0].state == "running"
     assert info.containers[0].health == "healthy"
     assert info.containers[1].health is None  # no healthcheck -> null
-    assert info.containers[0].restart_count is None  # owned by the gateway proxy
+    # Point-in-time stats: (300-100)/(1300-1000) * 2 cpus * 100 = 133.33%
+    assert info.containers[0].cpu_percent == 133.33
+    assert info.containers[0].memory_used_bytes == 40_000_000  # usage - inactive_file
+    # Stats are scanned once per cadence: the second container reuses the cache.
+    assert info.containers[1].cpu_percent is None
 
 
 def test_services_parsed_on_manager():
-    script = [(200, VERSION), (200, INFO), (200, []), (200, NODES), (200, SERVICES)]
+    script = [(200, VERSION), (200, INFO), (200, []), (200, NODES), (200, SERVICES), (200, TASKS)]
     collector = DockerCollector(connection_factory=lambda: FakeConnection(script))
     info = collector.collect()
     assert [s.name for s in info.services] == ["agent", "web"]
     web = info.services[1]
     assert web.mode == "replicated"
     assert web.desired_replicas == 3
-    assert web.running_replicas is None  # requires /tasks aggregation (gateway side)
+    assert web.running_replicas == 2  # /tasks aggregation: 2 running of 3 desired
     agent = info.services[0]
     assert agent.mode == "global"
     assert agent.image == "monitor-agent:1"
@@ -173,12 +190,14 @@ def test_read_only_endpoints_only():
     script = [
         (200, VERSION),
         (200, INFO),
-        (200, []),
+        (200, CONTAINERS),
         (200, NODES),
         (200, SERVICES),
+        (200, TASKS),
+        (200, STATS),
     ]
     collector = DockerCollector(connection_factory=lambda: RecordingConnection(script))
     collector.collect()
     assert all(method == "GET" for method, _ in requested)
-    allowed = ("/version", "/info", "/containers", "/nodes", "/services")
+    allowed = ("/version", "/info", "/containers", "/nodes", "/services", "/tasks")
     assert all(p.startswith(allowed) for _, p in requested)

@@ -1,167 +1,138 @@
-"""GPU collector — dynamic discovery, best effort, never fatal.
+"""GPU collector — dynamic discovery, best effort, never fabricated.
 
-NVIDIA  : nvidia-smi CSV query.
-AMD     : amdgpu sysfs (/sys/class/drm/card*/device).
-Intel   : i915 sysfs; only reported when at least one real metric is readable,
-          otherwise omitted rather than emitting an empty shell entry.
+(a) amdgpu via sysfs /sys/class/drm/card*/device: gpu_busy_percent, hwmon
+    temperature, VRAM used/total, average power, product name.
+(b) NVIDIA via nvidia-smi — the single sanctioned external binary — called
+    with an argv list (never shell=True) and FIXED query arguments, and only
+    when shutil.which finds it.
+(c) Neither discoverable (e.g. a macOS dev machine) -> empty list.
 
-No GPU interfaces available -> empty list -> payload reports gpu: null.
+Results are cached for a few seconds (default 5) so the 2 s tick does not
+hammer sysfs or spawn nvidia-smi on every sample.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
-import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
+from app.collectors.base import CollectorContext
 from app.models.telemetry import GpuMetrics
 
 _log = logging.getLogger("homelab.agent.gpu")
 
-_NVIDIA_QUERY = (
-    "index,name,utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw"
-)
-_NVIDIA_TIMEOUT_SECONDS = 5.0
+AMD_VENDOR_ID = "0x1002"
 _MIB = 1048576
+_NVIDIA_TIMEOUT_SECONDS = 5.0
+
+# Fixed nvidia-smi query arguments (single sanctioned external binary).
+_NVIDIA_ARGS = [
+    "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw",
+    "--format=csv,noheader,nounits",
+]
 
 
-def _to_float(value: str) -> float | None:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+def _default_which(binary: str) -> str | None:
+    return shutil.which(binary)
 
 
-def _to_int(value: str) -> int | None:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _read_sys(path: Path) -> str | None:
+def _default_read_text(path: Path) -> str | None:
     try:
         return path.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return None
 
 
+async def _default_nvidia_query(binary: str) -> str | None:
+    """Run nvidia-smi with a fixed argv list; stdout text, or None."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            binary,
+            *_NVIDIA_ARGS,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        _log.debug("nvidia-smi could not be executed: %s", exc)
+        return None
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=_NVIDIA_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        process.kill()
+        _log.debug("nvidia-smi timed out")
+        return None
+    if process.returncode != 0:
+        return None
+    return stdout.decode("utf-8", errors="replace")
+
+
 class GpuCollector:
-    def __init__(self, drm_base: str = "/sys/class/drm", refresh_seconds: float = 5.0) -> None:
+    """Collects list[GpuMetrics]. Discovery is injectable for tests."""
+
+    def __init__(
+        self,
+        *,
+        drm_base: str | Path = "/sys/class/drm",
+        which: Callable[[str], str | None] = _default_which,
+        read_text: Callable[[Path], str | None] = _default_read_text,
+        nvidia_query: Callable[[str], Any] | None = None,
+        refresh_seconds: float = 5.0,
+    ) -> None:
         self._drm_base = Path(drm_base)
+        self._which = which
+        self._read_text = read_text
+        self._nvidia_query = nvidia_query or _default_nvidia_query
         self._refresh = max(1.0, float(refresh_seconds))
-        self._nvidia_path = shutil.which("nvidia-smi")
-        self._cached: list[GpuMetrics] | None = None
-        self._cached_at: float = 0.0
+        self._cache: list[GpuMetrics] | None = None
+        self._cached_at: float | None = None
 
-    def collect(self) -> list[GpuMetrics]:
-        import time
-
-        now = time.monotonic()
-        if self._cached is not None and (now - self._cached_at) < self._refresh:
-            return self._cached
+    async def collect(self, ctx: CollectorContext) -> list[GpuMetrics]:
+        now = ctx.monotonic()
+        if self._cache is not None and self._cached_at is not None:
+            if now - self._cached_at < self._refresh:
+                return self._cache
         gpus: list[GpuMetrics] = []
-        for vendor in (self._collect_nvidia, self._collect_amd, self._collect_intel):
+        for vendor in (self._collect_amd, self._collect_nvidia):
             try:
-                gpus.extend(vendor())
-            except Exception as exc:  # noqa: BLE001 - GPU must never break the agent
+                result = vendor()
+                if asyncio.iscoroutine(result):
+                    result = await result
+                gpus.extend(result)
+            except Exception as exc:  # noqa: BLE001 - a GPU must never break the agent
                 _log.warning("gpu collector %s failed: %s", vendor.__name__, exc)
-        self._cached = gpus
+        self._cache = gpus
         self._cached_at = now
         return gpus
 
-    def _collect_nvidia(self) -> list[GpuMetrics]:
-        if not self._nvidia_path:
-            return []
-        try:
-            proc = subprocess.run(
-                [self._nvidia_path, f"--query-gpu={_NVIDIA_QUERY}", "--format=csv,noheader,nounits"],
-                capture_output=True,
-                text=True,
-                timeout=_NVIDIA_TIMEOUT_SECONDS,
-            )
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            _log.debug("nvidia-smi failed: %s", exc)
-            return []
-        if proc.returncode != 0:
-            return []
-
-        gpus: list[GpuMetrics] = []
-        for line in proc.stdout.splitlines():
-            fields = [part.strip() for part in line.split(",")]
-            if len(fields) < 7:
-                continue
-            model = fields[1] or None
-            memory_used = _to_int(fields[4])
-            memory_total = _to_int(fields[5])
-            gpus.append(
-                GpuMetrics(
-                    vendor="nvidia",
-                    model=model,
-                    utilization_percent=_to_float(fields[2]),
-                    temperature_celsius=_to_float(fields[3]),
-                    memory_used_bytes=memory_used * _MIB if memory_used is not None else None,
-                    memory_total_bytes=memory_total * _MIB if memory_total is not None else None,
-                    power_watts=_to_float(fields[6]),
-                )
-            )
-        return gpus
-
     def _collect_amd(self) -> list[GpuMetrics]:
-        return self._collect_drm_by_vendor("0x1002", "amd")
-
-    def _collect_intel(self) -> list[GpuMetrics]:
-        return self._collect_drm_by_vendor("0x8086", "intel")
-
-    def _collect_drm_by_vendor(self, vendor_id: str, vendor: str) -> list[GpuMetrics]:
+        """amdgpu cards via sysfs; entries with honest-null metrics only."""
         gpus: list[GpuMetrics] = []
         if not self._drm_base.is_dir():
             return gpus
         for card_dir in sorted(self._drm_base.glob("card[0-9]*")):
             device_dir = card_dir / "device"
-            if _read_sys(device_dir / "vendor") != vendor_id:
+            if self._read_text(device_dir / "vendor") != AMD_VENDOR_ID:
                 continue
-
-            utilization: float | None = None
-            if vendor == "amd":
-                busy = _to_int(_read_sys(device_dir / "gpu_busy_percent") or "")
-                if busy is not None:
-                    utilization = float(busy)
-            else:
-                # Intel i915 has no stable busy-percent sysfs interface.
-                utilization = None
-
-            vram_used = _to_int(_read_sys(device_dir / "mem_info_vram_used") or "")
-            vram_total = _to_int(_read_sys(device_dir / "mem_info_vram_total") or "")
-
-            temperature = self._drm_temperature(device_dir)
-            power = self._drm_power(device_dir)
-
-            # Omit cards where nothing at all is measurable (honesty over noise).
-            measurable = any(
-                value is not None for value in (utilization, temperature, vram_used, power)
-            )
-            if not measurable:
-                continue
-
             gpus.append(
                 GpuMetrics(
-                    vendor=vendor,
-                    model=_read_sys(device_dir / "product_name") or None,
-                    utilization_percent=utilization,
-                    temperature_celsius=temperature,
-                    memory_used_bytes=vram_used if vram_used is not None else None,
-                    memory_total_bytes=vram_total if vram_total is not None else None,
-                    power_watts=power,
+                    vendor="amd",
+                    model=self._read_text(device_dir / "product_name") or None,
+                    utilization_percent=_to_float(self._read_text(device_dir / "gpu_busy_percent")),
+                    temperature_celsius=self._amd_temperature(device_dir),
+                    memory_used_bytes=_to_int(self._read_text(device_dir / "mem_info_vram_used")),
+                    memory_total_bytes=_to_int(self._read_text(device_dir / "mem_info_vram_total")),
+                    power_watts=self._amd_power(device_dir),
                 )
             )
         return gpus
 
-    @staticmethod
-    def _drm_temperature(device_dir: Path) -> float | None:
+    def _amd_temperature(self, device_dir: Path) -> float | None:
         for hwmon_dir in sorted(device_dir.glob("hwmon/hwmon*")):
-            raw = _read_sys(hwmon_dir / "temp1_input")
+            raw = self._read_text(hwmon_dir / "temp1_input")
             if raw is None:
                 continue
             try:
@@ -172,15 +143,60 @@ class GpuCollector:
                 return round(celsius, 1)
         return None
 
-    @staticmethod
-    def _drm_power(device_dir: Path) -> float | None:
+    def _amd_power(self, device_dir: Path) -> float | None:
         for hwmon_dir in sorted(device_dir.glob("hwmon/hwmon*")):
             for name in ("power1_average", "power1_input"):
-                raw = _read_sys(hwmon_dir / name)
+                raw = self._read_text(hwmon_dir / name)
                 if raw is None:
                     continue
                 try:
                     return round(int(raw) / 1_000_000.0, 2)  # microwatts -> watts
                 except ValueError:
                     continue
+        return None
+
+    async def _collect_nvidia(self) -> list[GpuMetrics]:
+        binary = self._which("nvidia-smi")
+        if not binary:
+            return []
+        stdout = await self._nvidia_query(binary)
+        if not stdout:
+            return []
+        gpus: list[GpuMetrics] = []
+        for line in stdout.splitlines():
+            fields = [part.strip() for part in line.split(",")]
+            if len(fields) < 6:
+                continue
+            memory_used = _to_int(fields[3])
+            memory_total = _to_int(fields[4])
+            gpus.append(
+                GpuMetrics(
+                    vendor="nvidia",
+                    model=fields[0] or None,
+                    utilization_percent=_to_float(fields[1]),
+                    temperature_celsius=_to_float(fields[2]),
+                    memory_used_bytes=memory_used * _MIB if memory_used is not None else None,
+                    memory_total_bytes=memory_total * _MIB if memory_total is not None else None,
+                    power_watts=_to_float(fields[5]),
+                )
+            )
+        return gpus
+
+
+def _to_float(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        result = float(value)
+    except ValueError:
+        return None  # e.g. "[Not Supported]"
+    return result
+
+
+def _to_int(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(float(value))
+    except ValueError:
         return None

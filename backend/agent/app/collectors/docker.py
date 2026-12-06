@@ -67,6 +67,12 @@ class DockerCollector:
         self._factory = connection_factory
         self._cache: DockerInfo | None = None
         self._cache_at = 0.0
+        # Container stats are point-in-time and expensive (one GET per
+        # container): scanned at most every stats_refresh_seconds and reused
+        # between scans. None values are never fabricated.
+        self._stats_refresh = max(5.0, float(refresh_seconds) * 3)
+        self._stats_at = 0.0
+        self._stats_cache: dict[str, tuple[float | None, int | None]] = {}
 
     def collect(self) -> DockerInfo:
         now = time.monotonic()
@@ -105,21 +111,20 @@ class DockerCollector:
                 if not isinstance(item, dict):
                     continue
                 names = item.get("Names") or []
+                container_id = str(item.get("Id", ""))[:12] or "unknown"
+                cpu_percent, memory_used = self._container_stats(str(item.get("Id", "")))
                 parsed.append(
                     DockerContainerInfo(
-                        id=str(item.get("Id", ""))[:12] or "unknown",
+                        id=container_id,
                         name=str(names[0]).lstrip("/") if names else None,
                         image=item.get("Image"),
                         state=item.get("State"),
                         status=item.get("Status"),
                         created=item.get("Created"),
                         health=_parse_health(item.get("Status")),
-                        # restart_count / cpu_percent / memory_used_bytes need
-                        # per-container inspect+stats calls; the gateway's
-                        # restricted Docker proxy owns those (docs/security.md).
-                        restart_count=None,
-                        cpu_percent=None,
-                        memory_used_bytes=None,
+                        restart_count=item.get("RestartCount"),
+                        cpu_percent=cpu_percent,
+                        memory_used_bytes=memory_used,
                     )
                 )
             container_models = sorted(parsed, key=lambda c: (c.name or ""))
@@ -155,10 +160,23 @@ class DockerCollector:
         return None, None
 
     def _services(self) -> list[DockerServiceInfo] | None:
-        """Swarm services as visible to a manager (read-only /services)."""
+        """Swarm services as visible to a manager (read-only /services + /tasks)."""
         raw = self._request_json("/services")
         if not isinstance(raw, list):
             return None
+        # Running replicas come from /tasks (read-only GET), aggregated per
+        # service by DesiredState == "running". Absent tasks data -> None.
+        tasks_raw = self._request_json("/tasks")
+        running_by_service: dict[str, int] | None = None
+        if isinstance(tasks_raw, list):
+            running_by_service = {}
+            for task in tasks_raw:
+                if not isinstance(task, dict):
+                    continue
+                if task.get("DesiredState") != "running":
+                    continue
+                service_id = str(task.get("ServiceID", ""))[:12]
+                running_by_service[service_id] = running_by_service.get(service_id, 0) + 1
         parsed: list[DockerServiceInfo] = []
         for item in raw:
             if not isinstance(item, dict):
@@ -174,19 +192,65 @@ class DockerCollector:
                 mode = "global"
             task_template = spec.get("TaskTemplate") or {}
             container_spec = task_template.get("ContainerSpec") or {}
+            service_id = str(item.get("ID", ""))[:12] or "unknown"
             parsed.append(
                 DockerServiceInfo(
-                    id=str(item.get("ID", ""))[:12] or "unknown",
-                    name=spec.get("Name") or str(item.get("ID", ""))[:12],
+                    id=service_id,
+                    name=spec.get("Name") or service_id,
                     image=container_spec.get("Image"),
                     mode=mode,
                     desired_replicas=desired,
-                    # Running replicas require /tasks aggregation — owned by
-                    # the gateway's Docker proxy, not by every agent.
-                    running_replicas=None,
+                    running_replicas=(
+                        running_by_service.get(service_id)
+                        if running_by_service is not None
+                        else None
+                    ),
                 )
             )
         return sorted(parsed, key=lambda s: (s.name or ""))
+
+    def _container_stats(self, container_id: str) -> tuple[float | None, int | None]:
+        """Cached one-shot CPU/memory stats for one container.
+
+        Point-in-time values from GET /containers/{id}/stats?stream=false (no
+        stream). The CPU formula follows the Docker docs: the ratio of the
+        container's CPU delta to the system CPU delta, times online CPUs.
+        Values are cached for stats_refresh and reused between scans; missing
+        fields stay None (honest-null), never 0.
+        """
+        if not container_id:
+            return (None, None)
+        now = time.monotonic()
+        if self._stats_cache and (now - self._stats_at) < self._stats_refresh:
+            return self._stats_cache.get(container_id, (None, None))
+        if (now - self._stats_at) >= self._stats_refresh:
+            self._stats_cache = {}
+            self._stats_at = now
+        raw = self._request_json(f"/containers/{container_id}/stats?stream=false")
+        cpu_percent: float | None = None
+        memory_used: int | None = None
+        if isinstance(raw, dict):
+            try:
+                cpu_stats = raw.get("cpu_stats") or {}
+                pre = raw.get("precpu_stats") or {}
+                cpu_delta = (cpu_stats.get("cpu_usage") or {}).get("total_usage", 0) - (
+                    pre.get("cpu_usage") or {}
+                ).get("total_usage", 0)
+                system_delta = cpu_stats.get("system_cpu_usage", 0) - pre.get("system_cpu_usage", 0)
+                online = cpu_stats.get("online_cpus") or len(
+                    (cpu_stats.get("cpu_usage") or {}).get("percpu_usage") or []
+                )
+                if system_delta > 0 and cpu_delta >= 0 and online:
+                    cpu_percent = round(cpu_delta / system_delta * online * 100.0, 2)
+            except (TypeError, ZeroDivisionError):
+                cpu_percent = None
+            mem = raw.get("memory_stats") or {}
+            usage = mem.get("usage")
+            cache = (mem.get("stats") or {}).get("inactive_file")
+            if isinstance(usage, int):
+                memory_used = max(0, usage - cache) if isinstance(cache, int) else usage
+        self._stats_cache[container_id] = (cpu_percent, memory_used)
+        return (cpu_percent, memory_used)
 
     def _request_json(self, path: str) -> Any | None:
         try:
