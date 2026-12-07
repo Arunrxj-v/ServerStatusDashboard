@@ -1,17 +1,12 @@
 /**
- * LoadingSkeleton — shimmering placeholder rows while the first page of data
- * loads. Uses RN's built-in Animated (opacity pulse only, per the motion
- * contract: subtle, no bouncing).
+ * LoadingSkeleton — shimmering placeholder rows while the first page loads.
+ * Uses RN's built-in Animated (opacity pulse only: restrained motion).
  */
 
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { glassCard, layout, palette, radius, spacing } from '../theme/tokens';
 
-/**
- * True when running under the React Native jest preset. Declared (rather
- * than imported) so this module stays dependency-free.
- */
 declare global {
   // eslint-disable-next-line no-var
   var IS_REACT_NATIVE_TEST_ENVIRONMENT: boolean | undefined;
@@ -19,7 +14,6 @@ declare global {
 
 export interface LoadingSkeletonProps {
   rows?: number;
-  /** Height of each shimmer row. */
   rowHeight?: number;
   testID?: string;
 }
@@ -35,14 +29,12 @@ export function LoadingSkeleton({
 
   useEffect(() => {
     if (isTestEnvironment) {
-      // Animated timers firing outside act() would just be noise under
-      // jest; a static skeleton renders identically for assertions.
       return;
     }
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, {
-          toValue: 0.8,
+          toValue: 0.75,
           duration: 600,
           easing: Easing.inOut(Easing.quad),
           useNativeDriver: false,
@@ -57,9 +49,7 @@ export function LoadingSkeleton({
     );
     animation.start();
     return () => {
-      if (!isTestEnvironment) {
-        animation.stop();
-      }
+      animation.stop();
     };
   }, [pulse, isTestEnvironment]);
 
@@ -72,10 +62,7 @@ export function LoadingSkeleton({
       {Array.from({ length: rows }, (_, index) => (
         <Animated.View
           key={index}
-          style={[
-            styles.row,
-            { height: rowHeight, opacity: pulse },
-          ]}
+          style={[styles.row, { height: rowHeight, opacity: pulse }]}
         />
       ))}
     </View>

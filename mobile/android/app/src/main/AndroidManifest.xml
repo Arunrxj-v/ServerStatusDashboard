@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -26,6 +27,15 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- Widget taps: homelabmonitor://machine/{home-server|hp-laptop} -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data
+                android:scheme="homelabmonitor"
+                android:host="machine" />
+        </intent-filter>
       </activity>
 
       <!-- Homelab Monitor native layer -->
@@ -34,6 +44,14 @@
         android:name=".service.MonitoringService"
         android:exported="false"
         android:foregroundServiceType="dataSync" />
+
+      <!-- WorkManager's expedited one-shot foreground service (manual widget
+           refresh on Android 14+). The type must be declared here as well as
+           passed to ForegroundInfo at runtime. -->
+      <service
+        android:name="androidx.work.impl.foreground.SystemForegroundService"
+        android:foregroundServiceType="dataSync"
+        tools:node="merge" />
 
       <receiver
         android:name=".receiver.BootReceiver"
@@ -47,19 +65,35 @@
         android:name=".receiver.WidgetActionReceiver"
         android:exported="false" />
 
-      <!-- The launcher-installable widget provider. exported="true" is
-           REQUIRED: launcher processes bind to this receiver. Glance handles
-           resize/options changes itself, so APPWIDGET_UPDATE alone suffices. -->
+      <!--
+        Two independent launcher widgets. Each provider is a distinct
+        GlanceAppWidget subclass permanently bound to one gateway node ID, so
+        every instance of a given provider always renders the same machine.
+        exported="true" is REQUIRED: launcher processes bind to these
+        receivers. Glance handles resize/options changes internally.
+      -->
       <receiver
-        android:name=".widget.HomelabWidgetReceiver"
+        android:name=".widget.HomeServerWidgetReceiver"
         android:exported="true"
-        android:label="Homelab Monitor">
+        android:label="@string/widget_home_server_name">
         <intent-filter>
             <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
         </intent-filter>
         <meta-data
             android:name="android.appwidget.provider"
-            android:resource="@xml/homelab_widget_info" />
+            android:resource="@xml/home_server_widget_info" />
+      </receiver>
+
+      <receiver
+        android:name=".widget.HpLaptopWidgetReceiver"
+        android:exported="true"
+        android:label="@string/widget_hp_laptop_name">
+        <intent-filter>
+            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+        </intent-filter>
+        <meta-data
+            android:name="android.appwidget.provider"
+            android:resource="@xml/hp_laptop_widget_info" />
       </receiver>
     </application>
 

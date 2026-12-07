@@ -15,7 +15,7 @@
 import axios, { type AxiosInstance } from 'axios';
 import * as Keychain from 'react-native-keychain';
 import type { ApiErrorEnvelope, AuthTokenResponse } from '../domain/types';
-import { createApiClient, type TokenProvider } from './client';
+import type { TokenProvider } from './client';
 
 export const CREDENTIALS_SERVICE = 'homelab.mobile.credentials';
 export const TOKENS_SERVICE = 'homelab.mobile.tokens';

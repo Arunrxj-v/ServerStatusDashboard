@@ -13,7 +13,9 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as auth from '../api/auth';
 import { configureApi, resetApi } from '../api/context';
-import type { GatewayApi } from '../api/gateway';
+import { syncNativeConfiguration } from '../native/sync';
+import { monitoringBridge, nativeAvailable } from '../native/MonitoringBridge';
+import { useSettings } from './settings';
 
 export const SESSION_STORAGE_KEY = 'homelab.mobile.session.v1';
 
@@ -132,6 +134,14 @@ export async function bootstrapSession(): Promise<void> {
     configureApi({ gatewayUrl: stored.gatewayUrl, tokenProvider: provider });
     store.setGatewayUrl(stored.gatewayUrl);
     store.setConnected(true);
+    // Repair configuration drift between the RN session and the native
+    // service/widget store (a stale native URL silently starved the widget),
+    // then restore the user's persisted foreground-service choice. This never
+    // auto-enables monitoring for someone who never opted in.
+    void (async () => {
+      await syncNativeConfiguration(stored);
+      await resumeMonitoringIfEnabled(stored);
+    })();
   } else {
     resetApi();
     store.setConnected(false);
@@ -179,10 +189,63 @@ export async function connectGateway(input: {
   const store = useSession.getState();
   store.setGatewayUrl(gatewayUrl);
   store.setConnected(true);
+  // "Save & Test" is the authoritative connection edit: push it to the
+  // native service/worker immediately (force, even if the URL is unchanged,
+  // because the credential may have been rotated).
+  const session = {
+    gatewayUrl,
+    clientId: input.clientId.trim(),
+    clientSecret: input.clientSecret,
+  };
+  void (async () => {
+    await syncNativeConfiguration(session, { force: true });
+    await resumeMonitoringIfEnabled(session);
+  })();
+}
+
+/**
+ * Restore a foreground service the user had explicitly enabled before the app
+ * process was killed/updated. Stopping the service clears the persisted
+ * intent, so this can never surprise a user who opted out.
+ */
+async function resumeMonitoringIfEnabled(session: {
+  gatewayUrl: string;
+  clientId: string;
+  clientSecret: string;
+}): Promise<void> {
+  if (!nativeAvailable || !useSettings.getState().serviceEnabledIntent) {
+    return;
+  }
+  try {
+    const status = await monitoringBridge.getMonitoringStatus();
+    if (status.running && status.transport !== 'workmanager') {
+      return;
+    }
+    await monitoringBridge.startMonitoring({
+      gatewayUrl: session.gatewayUrl,
+      clientId: session.clientId,
+      clientSecret: session.clientSecret,
+      pollIntervalSeconds: 900,
+    });
+  } catch {
+    // The service may be blocked by OS policy; the WorkManager fallback and
+    // the Settings status remain the truthful source of truth.
+  }
 }
 
 /** Forget the stored credential + tokens entirely. */
 export async function disconnectGateway(): Promise<void> {
+  // Stop the native pipeline first so it cannot keep polling with credentials
+  // the user just removed. The widget keeps the last snapshot but stops
+  // claiming new updates.
+  try {
+    const { monitoringBridge, nativeAvailable } = await import('../native/MonitoringBridge');
+    if (nativeAvailable) {
+      await monitoringBridge.stopMonitoring();
+    }
+  } catch {
+    // Native module absent or stop failed; the JS session is still cleared.
+  }
   await auth.clearStoredSession();
   await auth.clearStoredTokens();
   resetApi();

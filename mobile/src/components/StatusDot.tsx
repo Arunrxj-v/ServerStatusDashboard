@@ -1,12 +1,10 @@
 /**
  * StatusDot — colored dot whose accessible label carries the status word.
- * Color is NEVER the only signal: every usage pairs the dot with a word
- * (accessibility rule from the design system).
+ * Color is NEVER the only signal: every usage pairs the dot with a word.
  */
 
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
-import { spacing } from '../theme/tokens';
 
 export interface StatusDotProps {
   color: string;
@@ -19,12 +17,13 @@ export interface StatusDotProps {
 export function StatusDot({
   color,
   label,
-  size = 10,
+  size = 9,
   testID,
 }: StatusDotProps): React.JSX.Element {
   return (
     <View
       accessible
+      accessibilityRole="image"
       accessibilityLabel={label}
       testID={testID}
       style={[
@@ -42,7 +41,6 @@ export function StatusDot({
 
 const styles = StyleSheet.create({
   dot: {
-    // Optical alignment against 15pt body text.
-    marginTop: spacing.xs,
+    marginTop: 2,
   },
 });

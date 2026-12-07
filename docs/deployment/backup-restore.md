@@ -9,9 +9,10 @@ sudo deploy/backup.sh --dest /var/backups/homelab
 - Uses `sqlite3 .backup` — safe with WAL mode while the gateway runs.
 - Verifies `PRAGMA integrity_check` and keeps the 14 newest backups.
 - The archive contains **hashed credentials and all stored metrics**: treat it
-  as sensitive (mode 0600 is enforced). Agent tokens and app secrets stored
-  outside the database must be backed up separately (password manager/vault),
-  never in the same archive.
+  as sensitive (mode 0600 is enforced). Agent client credentials and app secrets stored outside the database
+  (`/etc/homelab/agent/credentials`, `/var/lib/homelab-agent/tokens.json`)
+  must be backed up separately (password manager/vault), never in the same
+  archive. Token-state files are short-lived and regenerate on demand.
 
 Schedule it daily:
 

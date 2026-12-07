@@ -1,15 +1,19 @@
 /**
- * ProcessesScreen — machine selector, search field, CPU/RAM segmented sort,
- * paginated rows (pid, name, user, state, threads, cpu, mem). The agent
- * returns capped top lists (default 30) ordered server-side; we still
- * enforce the ordering locally (domain/processes.ts) so the visible order
- * is always correct. `collected_at` is shown honestly: the agent refreshes
- * the scan on a slower cadence and serves cached results between scans.
+ * ProcessesScreen — machine selector, search, CPU/RAM sort, paginated rows.
+ * The agent returns capped top lists (default 30) ordered server-side; the
+ * domain helper enforces ordering locally. `collected_at` is shown honestly.
  */
 
 import React, { useMemo, useState } from 'react';
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import {
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { ListTree, MemoryStick, Search, Cpu } from 'lucide-react-native';
 import { describeApiError } from '../api/client';
 import {
   formatBytes,
@@ -20,6 +24,7 @@ import {
   filterAndSortProcesses,
   type ProcessSortKey,
 } from '../domain/processes';
+import { uniqueKeys } from '../domain/keys';
 import { severityColor, severityForPercent } from '../domain/status';
 import type { ProcessRecord } from '../domain/types';
 import { useNow } from '../hooks/useNow';
@@ -29,12 +34,13 @@ import type { ProcessesScreenProps } from '../navigation';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorState } from '../components/ErrorState';
 import { FreshnessChip } from '../components/FreshnessChip';
-import { KeyValueRow } from '../components/KeyValueRow';
 import { LoadingSkeleton } from '../components/LoadingSkeleton';
 import { Screen } from '../components/Screen';
+import { SegmentedControl } from '../components/SegmentedControl';
 import { useSession } from '../state/session';
 import {
   glassCard,
+  iconSize,
   layout,
   palette,
   radius,
@@ -69,6 +75,14 @@ export function ProcessesScreen(): React.JSX.Element {
   );
 
   const visibleRows = rows.slice(0, visibleCount);
+  const rowKeys = useMemo(
+    () =>
+      uniqueKeys(
+        visibleRows,
+        (record) => `${effectiveNodeId ?? 'node'}-${record.pid}`,
+      ),
+    [visibleRows, effectiveNodeId],
+  );
 
   let body: React.ReactNode;
   if (!connected) {
@@ -94,7 +108,7 @@ export function ProcessesScreen(): React.JSX.Element {
       />
     );
   } else if (processes.isPending && !processes.data) {
-    body = <LoadingSkeleton rows={5} testID="processes-skeleton" />;
+    body = <LoadingSkeleton rows={3} testID="processes-skeleton" />;
   } else if (processes.isError) {
     body = (
       <ErrorState
@@ -108,26 +122,35 @@ export function ProcessesScreen(): React.JSX.Element {
   } else {
     body = (
       <>
-        <View style={styles.scanMetaCard} testID="processes-scan-meta">
-          <KeyValueRow
-            label="Processes on host"
-            value={
-              summary?.total_processes === null || summary?.total_processes === undefined
-                ? null
-                : String(summary.total_processes)
-            }
-          />
-          <FreshnessChip
-            receivedAtMs={parseTimestamp(
-              processes.data?.collected_at ?? summary?.collected_at ?? null,
-            )}
-            nowMs={nowMs}
-            testID="processes-chip"
-          />
-          <Text style={styles.scanNote}>
-            The agent refreshes the process scan on a slower cadence and serves
-            the cached result between scans.
-          </Text>
+        <View style={[glassCard, styles.scanCard]} testID="processes-scan-meta">
+          <View style={styles.scanHeader}>
+            <View style={styles.scanIcon}>
+              <ListTree
+                size={iconSize.md}
+                color={palette.accent.primary}
+                strokeWidth={2}
+              />
+            </View>
+            <View style={styles.scanText}>
+              <Text style={styles.scanTitle}>
+                {summary?.total_processes === null ||
+                summary?.total_processes === undefined
+                  ? 'Process scan'
+                  : `${summary.total_processes} processes on host`}
+              </Text>
+              <Text style={styles.scanNote}>
+                Agent scan cadence is slower than telemetry; cached results are
+                served between scans.
+              </Text>
+            </View>
+            <FreshnessChip
+              receivedAtMs={parseTimestamp(
+                processes.data?.collected_at ?? summary?.collected_at ?? null,
+              )}
+              nowMs={nowMs}
+              testID="processes-chip"
+            />
+          </View>
         </View>
 
         {visibleRows.length === 0 ? (
@@ -142,8 +165,15 @@ export function ProcessesScreen(): React.JSX.Element {
           />
         ) : (
           <View style={[glassCard, styles.listCard]} testID="processes-list">
-            {visibleRows.map((record) => (
-              <ProcessRow key={`${record.pid}-${record.name ?? ''}`} record={record} />
+            <View style={styles.tableHeader}>
+              <Text style={[styles.tableHeaderText, styles.nameColumn]}>
+                Process
+              </Text>
+              <Text style={styles.tableHeaderText}>CPU</Text>
+              <Text style={styles.tableHeaderText}>MEM</Text>
+            </View>
+            {visibleRows.map((record, index) => (
+              <ProcessRow key={rowKeys[index]} record={record} />
             ))}
             {visibleCount < rows.length ? (
               <TouchableOpacity
@@ -160,7 +190,7 @@ export function ProcessesScreen(): React.JSX.Element {
               </TouchableOpacity>
             ) : (
               <Text style={styles.scanNote}>
-                Showing {rows.length} of {rows.length} reported
+                Showing {rows.length} reported
                 {sourceList ? ` (agent sends top ${sourceList.length})` : ''}.
               </Text>
             )}
@@ -171,79 +201,78 @@ export function ProcessesScreen(): React.JSX.Element {
   }
 
   return (
-    <Screen title="Processes">
+    <Screen
+      title="Processes"
+      subtitle="Live process inventory from the selected machine"
+    >
       {connected && nodes.length > 0 ? (
         <View style={styles.selectorRow} testID="processes-selector">
-          {nodes.map((node) => (
-            <TouchableOpacity
-              key={node.node_id}
-              accessibilityRole="button"
-              accessibilityLabel={`Select ${node.hostname ?? node.node_id}`}
-              onPress={() => {
-                setSelectedNodeId(node.node_id);
-                setVisibleCount(PAGE_SIZE);
-              }}
-              style={[
-                styles.selectorChip,
-                effectiveNodeId === node.node_id ? styles.selectorChipActive : null,
-              ]}
-            >
-              <Text
+          {nodes.map((node) => {
+            const selected = effectiveNodeId === node.node_id;
+            return (
+              <TouchableOpacity
+                key={node.node_id}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                accessibilityLabel={`Select ${node.hostname ?? node.node_id}`}
+                onPress={() => {
+                  setSelectedNodeId(node.node_id);
+                  setVisibleCount(PAGE_SIZE);
+                }}
                 style={[
-                  styles.selectorLabel,
-                  effectiveNodeId === node.node_id
-                    ? styles.selectorLabelActive
-                    : null,
+                  styles.selectorChip,
+                  selected ? styles.selectorChipActive : null,
                 ]}
-                numberOfLines={1}
               >
-                {node.hostname ?? node.node_id}
-              </Text>
-            </TouchableOpacity>
-          ))}
+                <Text
+                  style={[
+                    styles.selectorLabel,
+                    selected ? styles.selectorLabelActive : null,
+                  ]}
+                  numberOfLines={1}
+                >
+                  {node.hostname ?? node.node_id}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       ) : null}
 
       {connected ? (
         <>
-          <TextInput
-            accessibilityLabel="Search processes"
-            placeholder="Search name or user"
-            placeholderTextColor={palette.text.secondary}
-            value={query}
-            onChangeText={(text) => {
-              setQuery(text);
+          <View style={styles.searchRow}>
+            <Search
+              size={iconSize.sm}
+              color={palette.text.muted}
+              strokeWidth={2}
+            />
+            <TextInput
+              accessibilityLabel="Search processes"
+              placeholder="Search name or user"
+              placeholderTextColor={palette.text.muted}
+              value={query}
+              onChangeText={(text) => {
+                setQuery(text);
+                setVisibleCount(PAGE_SIZE);
+              }}
+              style={styles.searchInput}
+              testID="processes-search"
+            />
+          </View>
+          <SegmentedControl<ProcessSortKey>
+            options={[
+              { value: 'cpu', label: 'CPU', icon: Cpu },
+              { value: 'memory', label: 'Memory', icon: MemoryStick },
+            ]}
+            value={sortBy}
+            onChange={(value) => {
+              setSortBy(value);
               setVisibleCount(PAGE_SIZE);
             }}
-            style={styles.searchInput}
-            testID="processes-search"
+            label="Sort processes"
+            testID="processes-sort"
           />
-          <View style={styles.sortRow} testID="processes-sort">
-            {(['cpu', 'memory'] as const).map((key) => (
-              <TouchableOpacity
-                key={key}
-                accessibilityRole="button"
-                accessibilityLabel={`Sort by ${key === 'cpu' ? 'CPU' : 'RAM'}`}
-                onPress={() => {
-                  setSortBy(key);
-                  setVisibleCount(PAGE_SIZE);
-                }}
-                style={[
-                  styles.sortOption,
-                  sortBy === key ? styles.sortOptionActive : null,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.sortLabel,
-                    sortBy === key ? styles.sortLabelActive : null,
-                  ]}
-                >
-                  {key === 'cpu' ? 'Sort by CPU' : 'Sort by RAM'}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
         </>
       ) : null}
 
@@ -264,125 +293,165 @@ function ProcessRow({ record }: { record: ProcessRecord }): React.JSX.Element {
         <Text style={styles.processMeta} numberOfLines={1}>
           pid {record.pid} · {record.username ?? 'user n/a'} ·{' '}
           {record.status ?? 'state n/a'} ·{' '}
-          {record.num_threads === null ? 'threads n/a' : `${record.num_threads} thr`}
+          {record.num_threads === null
+            ? 'threads n/a'
+            : `${record.num_threads} thr`}
         </Text>
       </View>
-      <View style={styles.processMetricColumn}>
-        <Text style={[styles.processMetric, { color: severityColor(cpuSeverity) }]}>
-          {formatPercent(record.cpu_percent, 0)}
-        </Text>
-        <Text style={[styles.processMetric, { color: severityColor(memSeverity) }]}>
+      <Text
+        style={[
+          styles.processMetric,
+          { color: severityColor(cpuSeverity) },
+        ]}
+      >
+        {formatPercent(record.cpu_percent, 0)}
+      </Text>
+      <View style={styles.memColumn}>
+        <Text
+          style={[
+            styles.processMetric,
+            { color: severityColor(memSeverity) },
+          ]}
+        >
           {formatPercent(record.memory_percent, 0)}
         </Text>
-        <Text style={styles.processRss}>{formatBytes(record.memory_rss_bytes)}</Text>
+        <Text style={styles.processRss}>
+          {formatBytes(record.memory_rss_bytes)}
+        </Text>
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-
   selectorRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: spacing.sm,
   },
   selectorChip: {
-    backgroundColor: palette.bg.elevated,
-    borderRadius: radius.chip,
+    backgroundColor: palette.bg.surface,
+    borderRadius: radius.button,
     borderWidth: 1,
     borderColor: palette.border.subtle,
     paddingHorizontal: spacing.md,
     minHeight: layout.touchTarget,
     justifyContent: 'center',
+    flexGrow: 1,
   },
   selectorChipActive: {
     borderColor: palette.accent.primary,
+    backgroundColor: palette.accent.soft,
   },
   selectorLabel: {
-    ...type.body,
+    ...type.bodyStrong,
     color: palette.text.secondary,
     fontSize: 13,
   },
   selectorLabelActive: {
     color: palette.accent.primary,
-    fontWeight: '600',
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: palette.bg.surface,
+    borderColor: palette.border.subtle,
+    borderWidth: 1,
+    borderRadius: radius.button,
+    paddingHorizontal: spacing.md,
+    minHeight: layout.touchTarget,
   },
   searchInput: {
     ...type.body,
-    backgroundColor: palette.bg.elevated,
-    borderColor: palette.border.subtle,
-    borderWidth: 1,
-    borderRadius: radius.button,
-    paddingHorizontal: spacing.lg,
-    minHeight: layout.touchTarget,
-    color: palette.text.primary,
-  },
-  sortRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  sortOption: {
     flex: 1,
-    backgroundColor: palette.bg.elevated,
-    borderRadius: radius.button,
-    borderWidth: 1,
-    borderColor: palette.border.subtle,
-    minHeight: layout.touchTarget,
+    color: palette.text.primary,
+    paddingVertical: 0,
+  },
+  scanCard: {
+    padding: layout.cardPadding,
+  },
+  scanHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  scanIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: radius.inner,
+    backgroundColor: palette.accent.soft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sortOptionActive: {
-    borderColor: palette.accent.primary,
+  scanText: {
+    flex: 1,
+    gap: 1,
   },
-  sortLabel: {
-    ...type.caption,
-    color: palette.text.secondary,
-    fontWeight: '600',
-  },
-  sortLabelActive: {
-    color: palette.accent.primary,
-  },
-  scanMetaCard: {
-    ...glassCard,
-    padding: layout.cardPadding,
-    gap: spacing.sm,
+  scanTitle: {
+    ...type.bodyStrong,
   },
   scanNote: {
     ...type.caption,
+    fontSize: 11,
   },
   listCard: {
     padding: layout.cardPadding,
+    gap: spacing.sm,
+  },
+  tableHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.md,
+    paddingBottom: spacing.xs,
+    borderBottomWidth: 1,
+    borderBottomColor: palette.border.subtle,
+  },
+  tableHeaderText: {
+    ...type.microLabel,
+    fontSize: 9,
+    width: 46,
+    textAlign: 'right',
+  },
+  nameColumn: {
+    flex: 1,
+    width: undefined,
+    textAlign: 'left',
   },
   processRow: {
     flexDirection: 'row',
     gap: spacing.md,
     alignItems: 'center',
+    paddingVertical: spacing.xs,
+    borderBottomWidth: 1,
+    borderBottomColor: palette.border.subtle,
   },
   processMainColumn: {
     flex: 1,
-    gap: 2,
+    gap: 1,
   },
   processName: {
-    ...type.body,
-    fontWeight: '600',
-    fontSize: 14,
+    ...type.bodyStrong,
+    fontSize: 13,
   },
   processMeta: {
     ...type.caption,
-  },
-  processMetricColumn: {
-    alignItems: 'flex-end',
-    gap: 1,
+    fontSize: 10,
   },
   processMetric: {
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '700',
     fontVariant: ['tabular-nums'],
+    width: 46,
+    textAlign: 'right',
+  },
+  memColumn: {
+    width: 62,
+    alignItems: 'flex-end',
   },
   processRss: {
     ...type.caption,
+    fontSize: 9,
     fontVariant: ['tabular-nums'],
   },
   showMore: {
@@ -395,9 +464,8 @@ const styles = StyleSheet.create({
     borderColor: palette.border.subtle,
   },
   showMoreLabel: {
-    ...type.body,
+    ...type.bodyStrong,
     color: palette.accent.primary,
-    fontWeight: '600',
+    fontSize: 13,
   },
 });
-

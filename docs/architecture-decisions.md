@@ -103,3 +103,27 @@ Gradle integration. Charts: Victory Native XL (Skia) — actively maintained.
 ## ADR-017 — Lockfiles committed, dependencies pinned
 Python via `uv` (`uv.lock` per package); JS via `package-lock.json`; Android via
 Gradle version catalogs from the RN template + pinned androidx additions.
+
+## ADR-018 — Agent authenticates with client credentials (no static bearer token)
+**Decision:** agents exchange `client_id` + `client_secret` at
+`POST /api/v1/auth/token`, keep the resulting access token in memory, refresh
+proactively with the rotating refresh token, and persist the pair atomically in
+`security.token_state_file` (0600). A 401 forces one refresh + retry; a rejected
+refresh falls back to a full credential exchange (the credential survives token
+revocation). Credentials come from env or `security.credentials_file` (0600);
+the deprecated `security.token_file`/`HOMELAB_AGENT_TOKEN` are ignored with a
+warning. **Rationale:** the gateway's access tokens live 15 minutes; a static
+bearer secret can never work, and sending the client secret as a bearer is both
+broken and a credential-handling anti-pattern. **Alternative rejected:** a
+systemd timer minting tokens (fragile, undocumentable, explicitly out of scope).
+See ADR-003 for the gateway token model.
+
+## ADR-019 — Alembic scripts ship inside the gateway package
+**Decision:** migration scripts live at `app/alembic`, are listed as package
+modules/data in `pyproject.toml`, and are resolved with
+`importlib.resources.files("app.db").parent / "alembic"` (anchored to the
+gateway-only `app.db` package, because the shared agent also installs a
+top-level `app`). **Rationale:** the earlier source-relative path broke every
+non-editable install (installer, Docker, wheels). **Verified by:** the gateway
+test suite (editable), `tests/test_packaging.py` (wheel contents), and
+`scripts/verify_wheel_install.sh` (fresh venv + migrations + schema).

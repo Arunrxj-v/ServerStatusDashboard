@@ -1,3 +1,4 @@
+/* global jest */
 /**
  * Deterministic react-native-keychain stub.
  *

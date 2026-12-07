@@ -198,6 +198,7 @@ class MonitoringService : LifecycleService() {
                             )
                         }
                         MonitoringRepository.markGatewayUnreachable(applicationContext)
+                        WidgetUpdater.go(applicationContext)
                     } else {
                         // Clean close: the immediate polling fallback re-verifies contact.
                         MonitoringRepository.update {
@@ -218,6 +219,7 @@ class MonitoringService : LifecycleService() {
                         )
                     }
                     MonitoringRepository.markGatewayUnreachable(applicationContext)
+                    WidgetUpdater.go(applicationContext)
                     postNotification(MonitoringNotification.reconnectingText(this), force = true)
                 }
 
@@ -341,6 +343,7 @@ class MonitoringService : LifecycleService() {
                     Log.w(TAG, "polling fetch failed: $message")
                     MonitoringRepository.update { it.copy(lastError = message) }
                     MonitoringRepository.markGatewayUnreachable(applicationContext)
+                    WidgetUpdater.go(applicationContext)
                 }
                 delay(currentPollIntervalSeconds * 1_000L)
             }

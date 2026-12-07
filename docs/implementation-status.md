@@ -1,60 +1,29 @@
 # Implementation Status
 
-Tracks the spec's phases (§20) and definition of done (§21). Phases are
-only marked complete after their verification steps.
+Current state after the backend remediation (2026-12-07). Numbers are from
+executed suites, not estimates. See `docs/testing/test-results.md` for the
+commands and `docs/final-report.md` for the full report.
 
-Legend: ✅ done · 🟡 partially done · ⬜ not started
-
-## Phase 1 — Linux Agent — ✅ (code complete; hardware verification pending on the two Ubuntu nodes)
-
-| Item | State | Notes |
+| Area | State | Evidence |
 |---|---|---|
-| Collectors (cpu, memory, disk, network, temperature, gpu, processes, system, docker, ollama) | ✅ | `backend/agent/app/collectors/` |
-| Telemetry schema (Pydantic v2, schema version 1, strict) | ✅ | `app/models/telemetry.py`, incl. `boot_id`, docker/swarm, ollama |
-| First-sample honesty (no fabricated rates) | ✅ | enforced + unit-tested |
-| Unsupported sensors reported as unavailable, never zero | ✅ | temperature/gpu null policies tested |
-| Process limits, no secrets in records | ✅ | `max_processes`, refresh window, no cmdline/env |
-| Config: YAML + env overrides + protected credentials | ✅ | token via env or 0600 file; HTTPS enforced |
-| Reliability: bounded queue, backoff+jitter, reconnection, graceful shutdown, JSON logging | ✅ | scheduler + transport tests |
-| Agent health endpoint | ✅ | `127.0.0.1:9650/health` |
-| Systemd: restart policy, watchdog, hardening | ✅ | `deployment/systemd/homelab-agent.service` |
-| Clock synchronization checks | ✅ | `health.clock_synchronized` |
-| Agent tests (spec §18.1) | ✅ | 101 tests, all passing |
-| Overhead targets (§19) | ⬜ | measure on real nodes during deployment |
-| Deploy to both Ubuntu machines | ⬜ | `docs/deployment.md`; requires the nodes |
+| Linux agent (collectors, scheduler, transport, systemd, health) | Implemented | `backend/agent`, **174 tests** |
+| Agent authentication (credential exchange, refresh rotation, atomic token persistence, rejected-credential recovery) | Implemented | `app/auth.py`, `app/credentials.py`; integration tests against the real gateway |
+| FastAPI gateway (auth, ingest, status, history, alerts, WS, Docker views, CLI) | Implemented | `backend/gateway`, **116 tests** |
+| Migration packaging (editable + wheel + Docker) | Fixed & verified | `app/alembic`; `tests/test_packaging.py`; `scripts/verify_wheel_install.sh` |
+| React Native app (8 screens, design system, Keychain, polling) | Implemented | `mobile/src`, **100 Jest tests**, `tsc` clean |
+| Native Android (Glance widget, dataSync FGS, WorkManager, bridge) | Implemented, compiles | `mobile/android`, **55 JVM tests**, `assembleDebug` successful |
+| Deployment automation / CI / docs | Implemented | `deploy/`, `.github/workflows/ci.yml`, `docs/deployment/` |
+| Two-machine production deployment | **Not executed** | Requires the user's Ubuntu hosts; runbooks provided |
+| On-device Android acceptance (launcher widget, Android 15/16 FGS budget, reboot) | **Not executed** | No physical acceptance run; checklist in `docs/deployment/android-build.md` |
+| Hardware sensor validation on the real hosts | **Not executed** | First step on each host is `homelab-agent --once` |
 
-**Exit condition** — "both agents successfully produce valid metrics":
-pending deployment on the actual machines; locally, `--once` + full test
-suite pass on macOS dev environment and the payload contract is validated.
+## Known platform limits (unchanged)
 
-## Phase 2 — FastAPI Gateway — ⬜
-
-Auth, node registration, telemetry ingestion (sequence/boot_id replay
-rejection), online/offline thresholds, SQLite persistence + retention, REST
-API, authenticated WebSocket. Contract already fixed in
-`docs/api-contract.md`.
-
-## Phase 3 — Flutter Application — ⬜
-
-## Phase 4 — Native Android Widget (Jetpack Glance) — ⬜
-
-## Phase 5 — Foreground Monitoring — ⬜
-
-## Phase 6 — Docker Dashboard & Alerts — ⬜
-
-## Phase 7 — Security & Production Hardening — ⬜
-
-## Definition of done (§21) — agent-relevant items
-
-- [x] Both agents *can* report their actual hardware (dynamic discovery; HP specs never assumed)
-- [x] CPU/per-core usage correct (delta-based, first-sample invalidated)
-- [x] RAM/swap correct (pressure from available memory)
-- [x] Storage/network correct (deltas, per-interface, Tailscale flag)
-- [x] Temperature honesty policy
-- [x] Process monitoring (htop-style, bounded, privacy-preserving)
-- [x] Authentication (signed requests, per-node credentials, fatal on rejection)
-- [x] No hardcoded credentials (env/0600 file, redaction)
-- [x] Automated tests for the agent layer
-- [x] Installation and recovery documentation (agent)
-- [ ] Verified on both real Ubuntu machines
-- [ ] Gateway recovery / systemd agent recovery verified on the nodes
+- Android `dataSync` foreground services have a ~6 h/day budget on Android 15+;
+  WorkManager (15-minute minimum) is the fallback; freshness is always shown
+  honestly.
+- The gateway is single-process (SQLite, in-memory WS/rate state). Restart
+  invalidates WS tickets and re-arms alert streaks; scale-out needs
+  PostgreSQL/Redis.
+- Docker-group membership is root-equivalent; the socket proxy is the
+  recommended deployment.

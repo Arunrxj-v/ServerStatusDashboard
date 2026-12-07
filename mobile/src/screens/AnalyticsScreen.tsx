@@ -1,14 +1,22 @@
 /**
- * AnalyticsScreen — range selector (1h/6h/24h/3d; the gateway clamps
- * `minutes` to [5, 4320], so 7d would silently lie and is NOT offered), one
- * CPU + memory + network chart per node from /history, Victory Native XL via
- * the mockable MetricChart wrapper, plus text summaries (accessibility:
- * charts are never the only representation).
+ * AnalyticsScreen — real historical telemetry only. CPU, memory and network
+ * charts come from the gateway's downsampled history API. The gateway may
+ * clamp the 7d request (default cap 3 days); the screen says so explicitly
+ * instead of relabeling clamped data. Temperature/storage history does not
+ * exist in the gateway API and is not fabricated.
  */
 
 import React, { useMemo, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import type { LucideIcon } from 'lucide-react-native';
+import {
+  Clock3,
+  Cpu,
+  MemoryStick,
+  Network,
+  Server,
+} from 'lucide-react-native';
 import { describeApiError } from '../api/client';
 import { formatRate, parseTimestamp } from '../domain/format';
 import {
@@ -23,11 +31,21 @@ import type { MoreScreenProps } from '../navigation';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorState } from '../components/ErrorState';
 import { LoadingSkeleton } from '../components/LoadingSkeleton';
-import { MetricChart, summarizePercentSeries } from '../components/MetricChart';
+import {
+  MetricChart,
+  summarizePercentSeries,
+} from '../components/MetricChart';
 import { Screen } from '../components/Screen';
 import { SectionHeader } from '../components/SectionHeader';
+import { SegmentedControl } from '../components/SegmentedControl';
 import { useSession } from '../state/session';
-import { palette, radius, spacing, type } from '../theme/tokens';
+import {
+  glassCard,
+  layout,
+  palette,
+  spacing,
+  type,
+} from '../theme/tokens';
 
 interface ChartPoint extends Record<string, number> {
   t: number;
@@ -43,6 +61,7 @@ export function AnalyticsScreen(): React.JSX.Element {
   return (
     <Screen
       title="Analytics"
+      subtitle="Historical CPU, memory and network from the gateway"
       onBack={() => {
         navigation.goBack();
       }}
@@ -75,47 +94,54 @@ export function AnalyticsScreen(): React.JSX.Element {
         />
       ) : (
         <>
-          <View style={styles.rangeRow} testID="analytics-ranges">
-            {HISTORY_RANGE_OPTIONS.map((option) => (
-              <TouchableOpacity
-                key={option.minutes}
-                accessibilityRole="button"
-                accessibilityLabel={`Range ${option.label}`}
-                onPress={() => {
-                  setMinutes(option.minutes);
-                }}
-                style={[
-                  styles.rangeOption,
-                  minutes === option.minutes ? styles.rangeOptionActive : null,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.rangeLabel,
-                    minutes === option.minutes ? styles.rangeLabelActive : null,
-                  ]}
-                >
-                  {option.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
+          <View style={styles.rangeHeader}>
+            <View style={styles.rangeTitleRow}>
+              <Clock3
+                size={16}
+                color={palette.text.muted}
+                strokeWidth={2}
+              />
+              <Text style={styles.rangeTitle}>Time range</Text>
+            </View>
+            <Text style={styles.rangeNote}>
+              Samples are 10-second downscaled series. The gateway retains up
+              to 30 days but may cap the API range (default 3 days); the charts
+              only draw samples actually returned.
+            </Text>
           </View>
-          <Text style={styles.rangeNote}>
-            Samples are 10-second downscaled series; the gateway clamps
-            ranges to 3 days maximum.
+          <SegmentedControl<HistoryRangeMinutes>
+            options={HISTORY_RANGE_OPTIONS.map((option) => ({
+              value: option.minutes,
+              label: option.label,
+            }))}
+            value={minutes}
+            onChange={setMinutes}
+            label="History range"
+            testID="analytics-ranges"
+          />
+          {minutes === 10080 ? (
+            <Text style={styles.clampNote}>
+              7d view: if this gateway still uses the default
+              HISTORY_MINUTES_MAX=4320, it returns at most 3 days. Raise that
+              setting on the gateway to see the full week.
+            </Text>
+          ) : null}
+          <Text style={styles.clampNote}>
+            Temperature and storage history are not exposed by the gateway API,
+            so they are not charted or invented here.
           </Text>
           {nodes.map((node) => (
-            <NodeCharts key={node.node_id} nodeId={node.node_id} minutes={minutes} />
+            <NodeCharts
+              key={node.node_id}
+              nodeId={node.node_id}
+              minutes={minutes}
+            />
           ))}
         </>
       )}
     </Screen>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Per-node chart trio
-// ---------------------------------------------------------------------------
 
 function NodeCharts({
   nodeId,
@@ -143,37 +169,54 @@ function NodeCharts({
 
   return (
     <View style={styles.nodeCharts}>
-      <SectionHeader title={nodeId} />
+      <SectionHeader title={nodeId} icon={Server} />
       <ChartBlock
-        label="CPU"
+        label="CPU utilization"
+        icon={Cpu}
         query={cpu}
         chart={
           <MetricChart
             data={cpuPoints}
-            series={[{ key: 'v', label: 'CPU %', color: palette.chart.series[0] }]}
+            series={[
+              {
+                key: 'v',
+                label: 'CPU %',
+                color: palette.chart.series[0],
+              },
+            ]}
             yDomain={[0, 100]}
-            height={180}
+            height={170}
+            formatY={(value) => `${Math.round(value)}%`}
             testID={`analytics-cpu-${nodeId}`}
           />
         }
         summary={summarizePercentSeries(cpuPoints, 'v')}
       />
       <ChartBlock
-        label="Memory"
+        label="Memory pressure"
+        icon={MemoryStick}
         query={memory}
         chart={
           <MetricChart
             data={memoryPoints}
-            series={[{ key: 'v', label: 'RAM %', color: palette.chart.series[1] }]}
+            series={[
+              {
+                key: 'v',
+                label: 'RAM %',
+                color: palette.chart.series[1],
+              },
+            ]}
             yDomain={[0, 100]}
-            height={180}
+            height={170}
+            formatY={(value) => `${Math.round(value)}%`}
             testID={`analytics-memory-${nodeId}`}
           />
         }
         summary={summarizePercentSeries(memoryPoints, 'v')}
       />
       <ChartBlock
-        label="Network"
+        label="Network throughput"
+        icon={Network}
         query={network}
         chart={
           <MetricChart
@@ -182,7 +225,7 @@ function NodeCharts({
               { key: 'rx', label: 'RX', color: palette.chart.series[0] },
               { key: 'tx', label: 'TX', color: palette.chart.series[1] },
             ]}
-            height={180}
+            height={170}
             testID={`analytics-network-${nodeId}`}
           />
         }
@@ -201,20 +244,29 @@ interface QueryLike {
 
 function ChartBlock({
   label,
+  icon: IconComponent,
   query,
   chart,
   summary,
 }: {
   label: string;
+  icon: LucideIcon;
   query: QueryLike;
   chart: React.ReactNode;
   summary: string;
 }): React.JSX.Element {
   return (
-    <View style={styles.chartBlock}>
-      <Text style={styles.chartLabel}>{label}</Text>
+    <View style={[glassCard, styles.chartCard]}>
+      <View style={styles.chartHeader}>
+        <IconComponent
+          size={16}
+          color={palette.text.muted}
+          strokeWidth={2}
+        />
+        <Text style={styles.chartLabel}>{label}</Text>
+      </View>
       {query.isPending && !query.isError ? (
-        <LoadingSkeleton rows={2} rowHeight={72} />
+        <LoadingSkeleton rows={2} rowHeight={64} />
       ) : query.isError ? (
         <ErrorState
           title={`${label} unavailable`}
@@ -233,15 +285,8 @@ function ChartBlock({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Sample conversion
-// ---------------------------------------------------------------------------
-
-type RawSample = { t: string | number; v: number | null };
-type RawNetworkSample = { t: string | number; rx: number | null; tx: number | null };
-
 function samplesToPoints(
-  samples: readonly RawSample[] | undefined,
+  samples: readonly { t: string | number; v: number | null }[] | undefined,
   keys: readonly string[],
 ): ChartPoint[] {
   if (!samples) {
@@ -270,7 +315,9 @@ function samplesToPoints(
 }
 
 function networkSamplesToPoints(
-  samples: readonly RawNetworkSample[] | undefined,
+  samples:
+    | readonly { t: string | number; rx: number | null; tx: number | null }[]
+    | undefined,
 ): ChartPoint[] {
   if (!samples) {
     return [];
@@ -303,50 +350,51 @@ function summarizeRateSeries(points: readonly ChartPoint[]): string {
     return 'No samples';
   }
   const last = points[points.length - 1];
-  return `Latest RX ${formatRate(last.rx ?? null)}, TX ${formatRate(last.tx ?? null)}`;
+  return `Latest RX ${formatRate(last.rx ?? null)}, TX ${formatRate(
+    last.tx ?? null,
+  )}`;
 }
 
 const styles = StyleSheet.create({
-  rangeRow: {
+  rangeHeader: {
+    gap: spacing.xs,
+  },
+  rangeTitleRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: spacing.sm,
   },
-  rangeOption: {
-    backgroundColor: palette.bg.elevated,
-    borderRadius: radius.button,
-    borderWidth: 1,
-    borderColor: palette.border.subtle,
-    paddingHorizontal: spacing.lg,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rangeOptionActive: {
-    borderColor: palette.accent.primary,
-  },
-  rangeLabel: {
-    ...type.body,
-    color: palette.text.secondary,
-    fontWeight: '600',
-    fontSize: 14,
-  },
-  rangeLabelActive: {
-    color: palette.accent.primary,
+  rangeTitle: {
+    ...type.cardTitle,
   },
   rangeNote: {
     ...type.caption,
+    fontSize: 11,
+  },
+  clampNote: {
+    ...type.caption,
+    fontSize: 11,
+    color: palette.text.muted,
   },
   nodeCharts: {
     gap: spacing.md,
+    marginTop: spacing.sm,
   },
-  chartBlock: {
+  chartCard: {
+    padding: layout.cardPadding,
+    gap: spacing.sm,
+  },
+  chartHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: spacing.sm,
   },
   chartLabel: {
-    ...type.cardTitle,
+    ...type.bodyStrong,
+    fontSize: 13,
   },
   summary: {
     ...type.caption,
+    fontSize: 11,
   },
 });

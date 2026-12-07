@@ -29,6 +29,8 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.credentials import CredentialsError, read_credentials_env, read_credentials_file
+
 _log = logging.getLogger("homelab.agent.config")
 
 NODE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -91,11 +93,21 @@ class LimitsSection(_Section):
 
 
 class SecuritySection(_Section):
-    """Credentials are never settable here; use HOMELAB_AGENT_TOKEN / token_file."""
+    """Credential paths and TLS policy.
+
+    Credentials are never settable in YAML: the client_id/client_secret pair is
+    read from environment variables or from ``credentials_file``. Issued
+    access/refresh tokens are persisted separately in ``token_state_file``.
+    """
 
     authentication_enabled: bool = True
     verify_tls: bool = True
-    token_file: str | None = "/etc/homelab/agent/token"
+    credentials_file: str | None = "/etc/homelab/agent/credentials"
+    token_state_file: str | None = "/var/lib/homelab-agent/tokens.json"
+    refresh_skew_seconds: float = 60.0
+    # Deprecated: the former static-bearer-token model. Accepted so existing
+    # config files keep validating; it is ignored (a warning is logged).
+    token_file: str | None = None
 
 
 class QueueSection(_Section):
@@ -119,8 +131,9 @@ class HealthSection(_Section):
 class AgentConfig(BaseModel):
     """Fully resolved agent configuration.
 
-    ``token`` is populated by the loader from the environment or the token
-    file only — it is intentionally not part of any YAML section.
+    ``client_id``/``client_secret`` are populated by the loader from the
+    environment or the credentials file only — they are intentionally not part
+    of any YAML section, and ``redacted_dict`` never exposes the secret.
     """
 
     agent: AgentSection = Field(default_factory=AgentSection)
@@ -131,7 +144,9 @@ class AgentConfig(BaseModel):
     queue: QueueSection = Field(default_factory=QueueSection)
     retry: RetrySection = Field(default_factory=RetrySection)
     health: HealthSection = Field(default_factory=HealthSection)
-    token: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = None
+    credentials_from_env: bool = False
 
     def resolved_hostname(self) -> str:
         """Configured hostname, with "auto" resolved to the machine hostname."""
@@ -179,7 +194,10 @@ _ENV_MAP: dict[str, tuple[str, str]] = {
     "HOMELAB_AGENT_SKIP_FILESYSTEMS": ("limits", "skip_filesystems"),
     "HOMELAB_AGENT_AUTHENTICATION_ENABLED": ("security", "authentication_enabled"),
     "HOMELAB_AGENT_VERIFY_TLS": ("security", "verify_tls"),
-    "HOMELAB_AGENT_TOKEN_FILE": ("security", "token_file"),
+    "HOMELAB_AGENT_CREDENTIALS_FILE": ("security", "credentials_file"),
+    "HOMELAB_AGENT_TOKEN_STATE_FILE": ("security", "token_state_file"),
+    "HOMELAB_AGENT_REFRESH_SKEW_SECONDS": ("security", "refresh_skew_seconds"),
+    "HOMELAB_AGENT_TOKEN_FILE": ("security", "token_file"),  # deprecated, ignored
     "HOMELAB_AGENT_QUEUE_MAX_PENDING": ("queue", "max_pending"),
     "HOMELAB_AGENT_QUEUE_FLUSH_BURST": ("queue", "flush_burst"),
     "HOMELAB_AGENT_RETRY_BASE_DELAY_SECONDS": ("retry", "base_delay_seconds"),
@@ -220,7 +238,7 @@ def load_agent_config(
         sections[name] = _build_section(name, model, merged)
 
     config = AgentConfig(**sections)  # type: ignore[arg-type]
-    _resolve_token(config, env_map)
+    _resolve_credentials(config, env_map)
     _validate_common(config)
     return config
 
@@ -264,31 +282,45 @@ def _format_validation_error(exc: ValidationError) -> str:
     return "; ".join(parts)
 
 
-def _resolve_token(config: AgentConfig, env: Mapping[str, str]) -> None:
-    """Token precedence: HOMELAB_AGENT_TOKEN, then security.token_file."""
-    token = (env.get("HOMELAB_AGENT_TOKEN") or "").strip()
-    if not token and config.security.token_file:
-        token = _read_token_file(Path(config.security.token_file)) or ""
-    config.token = token or None
+def _resolve_credentials(config: AgentConfig, env: Mapping[str, str]) -> None:
+    """Credentials precedence: HOMELAB_AGENT_CLIENT_ID/SECRET, then credentials_file.
 
-
-def _read_token_file(path: Path) -> str | None:
-    """Read the token file, warning when its mode is looser than 0600."""
+    The old ``HOMELAB_AGENT_TOKEN`` variable is deliberately ignored: it held a
+    static bearer token that could never outlive the gateway's 15-minute access
+    token. A warning tells the operator what to use instead.
+    """
+    if config.security.token_file:
+        _log.warning(
+            "security.token_file is deprecated and ignored; the agent now exchanges"
+            " client credentials (security.credentials_file)"
+        )
+    if env.get("HOMELAB_AGENT_TOKEN"):
+        _log.warning(
+            "HOMELAB_AGENT_TOKEN is deprecated and ignored; set"
+            " HOMELAB_AGENT_CLIENT_ID and HOMELAB_AGENT_CLIENT_SECRET (or a"
+            " credentials file) instead"
+        )
     try:
-        mode = path.stat().st_mode & 0o777
-        if mode & 0o077:
-            _log.warning(
-                "token file %s has mode %04o (expected 0600): group/other can read it;"
-                " run: chmod 600 %s",
-                path,
-                mode,
-                path,
-            )
-        token = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        _log.debug("token file not readable: %s", path)
-        return None
-    return token or None
+        credentials = read_credentials_env(env)
+        if credentials is not None:
+            config.client_id = credentials.client_id
+            config.client_secret = credentials.client_secret
+            config.credentials_from_env = True
+            return
+        if config.security.credentials_file:
+            path = Path(config.security.credentials_file)
+            # A missing credentials file is not a config error: --once must work
+            # without credentials, and validate_for_runtime() produces the clear
+            # "no credential configured" error when telemetry is about to start.
+            if path.exists():
+                credentials = read_credentials_file(path)
+                config.client_id = credentials.client_id
+                config.client_secret = credentials.client_secret
+                config.credentials_from_env = False
+    except CredentialsError as exc:
+        # Fail fast: a malformed/unreadable credential source is a config error,
+        # not something to discover later in the sender loop.
+        raise ConfigError(str(exc)) from exc
 
 
 def _validate_common(config: AgentConfig) -> None:
@@ -322,6 +354,10 @@ def _validate_common(config: AgentConfig) -> None:
         raise ConfigError("retry.multiplier must be at least 1")
     if not 0.0 <= config.retry.jitter_fraction <= 1.0:
         raise ConfigError("retry.jitter_fraction must be between 0.0 and 1.0")
+    if not 0.0 <= config.security.refresh_skew_seconds <= 3600.0:
+        raise ConfigError(
+            "security.refresh_skew_seconds must be between 0 and 3600 seconds"
+        )
     if config.gateway.url:
         _validate_gateway_url(config.gateway.url)
 
@@ -346,15 +382,19 @@ def validate_for_runtime(config: AgentConfig) -> None:
         raise ConfigError("agent.node_id is required (set it in config or HOMELAB_AGENT_NODE_ID)")
     if not config.gateway.url:
         raise ConfigError("gateway.url is required (set it in config or HOMELAB_AGENT_GATEWAY_URL)")
-    if config.security.authentication_enabled and not config.token:
+    if config.security.authentication_enabled and not (
+        config.client_id and config.client_secret
+    ):
         raise ConfigError(
-            "authentication is enabled but no token was found. Provide HOMELAB_AGENT_TOKEN"
-            " or a readable security.token_file. Refusing to run without credentials."
+            "authentication is enabled but no client credential was found. Provide"
+            " HOMELAB_AGENT_CLIENT_ID + HOMELAB_AGENT_CLIENT_SECRET or a readable"
+            " security.credentials_file (JSON with client_id/client_secret)."
+            " Refusing to run without credentials."
         )
 
 
 def redacted_dict(config: AgentConfig) -> dict[str, Any]:
-    """Config as a JSON-safe dict with the token replaced (for --print-config)."""
+    """Config as a JSON-safe dict with the client secret redacted."""
     data = config.model_dump()
-    data["token"] = "<redacted>" if config.token else None
+    data["client_secret"] = "<redacted>" if config.client_secret else None
     return data

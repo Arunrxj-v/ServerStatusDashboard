@@ -2,7 +2,16 @@
 
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { glassCard, layout, palette, radius, spacing, type } from '../theme/tokens';
+import { Inbox } from 'lucide-react-native';
+import {
+  glassCard,
+  iconSize,
+  layout,
+  palette,
+  radius,
+  spacing,
+  type,
+} from '../theme/tokens';
 
 export interface EmptyStateProps {
   title: string;
@@ -21,6 +30,9 @@ export function EmptyState({
 }: EmptyStateProps): React.JSX.Element {
   return (
     <View style={[glassCard, styles.card]} testID={testID}>
+      <View style={styles.iconWrap}>
+        <Inbox size={iconSize.lg} color={palette.text.secondary} strokeWidth={1.6} />
+      </View>
       <Text style={styles.title}>{title}</Text>
       {message ? <Text style={styles.message}>{message}</Text> : null}
       {actionLabel && onAction ? (
@@ -43,29 +55,34 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     alignItems: 'flex-start',
   },
+  iconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.inner,
+    backgroundColor: palette.bg.elevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: {
-    ...type.body,
-    color: palette.text.primary,
-    fontWeight: '600',
+    ...type.bodyStrong,
+    fontSize: 16,
   },
   message: {
     ...type.body,
     color: palette.text.secondary,
-    fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 20,
   },
   action: {
     minHeight: layout.touchTarget,
     justifyContent: 'center',
     paddingHorizontal: spacing.lg,
-    backgroundColor: palette.bg.elevated,
+    backgroundColor: palette.accent.soft,
     borderRadius: radius.button,
     borderWidth: 1,
-    borderColor: palette.border.subtle,
+    borderColor: `${palette.accent.primary}66`,
   },
   actionLabel: {
-    ...type.body,
+    ...type.bodyStrong,
     color: palette.accent.primary,
-    fontWeight: '600',
   },
 });

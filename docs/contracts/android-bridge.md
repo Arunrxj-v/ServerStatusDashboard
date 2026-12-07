@@ -41,6 +41,10 @@ getMonitoringStatus(): Promise<MonitoringStatus>
 refreshWidget(): Promise<void>        // one-shot fetch + widget refresh, also from widget button
 getWidgetConfiguration(): Promise<WidgetConfig>
 updateGatewayConfiguration(config: MonitoringConfig): Promise<void>  // hot-reconfigure a running service
+pushWidgetOverview(overviewJson: string): Promise<void> // RN-validated /overview -> shared widget store
+markWidgetGatewayUnreachable(): Promise<void>           // failed RN request; keep cached metrics
+setBackgroundMode(enabled: boolean): Promise<void>      // WorkManager fallback, not the FGS
+consumePendingMachineDeepLink(): Promise<string | null> // warm widget tap; node ID only
 ```
 
 All bridge methods off the main thread. Secrets live only in service memory and
@@ -71,15 +75,15 @@ credentials; DataStore metric snapshots hold no secrets.
 
 - Periodic work, 15-minute minimum, network-constrained; one-shot expedited work
   for manual refreshes from the widget button.
-- Reads the latest snapshot via `GET /nodes/{id}` REST calls and refreshes the
-  widget. This keeps the widget alive when the FGS is stopped.
+- Reads the latest snapshot via the validated `GET /overview` REST call and
+  refreshes both machine widgets. This keeps them alive when the FGS is stopped.
 
 ## Boot — `BootReceiver`
 
 - Does NOT start the foreground service (user-enabled only).
 - If the user had activated background (WorkManager) mode before reboot, it
   re-schedules the periodic worker; otherwise a no-op. `RECEIVE_BOOT_COMPLETED`
-  permission, `exported="false"` on all receivers except the widget provider.
+  permission, `exported="false"` on all receivers except the two widget providers.
 
 ## Widget data model — persisted in DataStore (survives app process death)
 
@@ -112,28 +116,54 @@ credentials; DataStore metric snapshots hold no secrets.
 against the persisted thresholds (live ≤ 15 s, delayed ≤ 60 s, stale beyond), so a
 dead service still renders an honest "stale" widget instead of fake-live data.
 
-## Widget (Jetpack Glance, `HomelabWidget` + `HomelabWidgetReceiver`)
+## Widgets (Jetpack Glance, two independent providers)
 
-One combined widget, BOTH machines, always. Size modes:
+There are TWO launcher-installable widgets, each permanently bound to one
+gateway node ID and declared as its own receiver + provider-info XML:
 
-- **Small (3×2 cells):** hostname + status dot + CPU% + RAM% per machine, one
-  "updated Xm ago" footer.
-- **Medium (4×3):** adds temperature and ↓/↑ throughput per machine.
-- **Large (5×4):** adds uptime, Docker role, Ollama badge, per-machine last-update.
+| Widget | Provider class | Node ID |
+| --- | --- | --- |
+| Home Server | `HomeServerWidget` / `HomeServerWidgetReceiver` | `home-server` |
+| HP Laptop | `HpLaptopWidget` / `HpLaptopWidgetReceiver` | `hp-laptop` |
 
-States (rendered from DataStore truth, never simulated):
-`empty` (never contacted), `loading`, live data with freshness tint,
-`stale` (amber, explicit "stale" label), `offline` (red), and
-`gateway_unreachable` (distinct from node offline — footer shows
-"gateway unreachable"). Manual refresh button ( goes through one-shot
-WorkManager request) and tap-to-open (deep link `homelabmonitor://overview`).
+There is no combined widget and no machine-selector configuration screen. The
+fixed widget class is the stable per-widget identity: multiple instances of the
+same type all render that type's node, instances update independently, and
+removing one instance never touches another. Both projections read the same
+validated snapshot and select their node in `MachineWidgetModel`.
+
+Layout (single-machine card matching the React Native `NodeCard`):
+
+- **Narrow (3×2 / resized small):** icon + display name/status + LIVE/STALE/
+  OFFLINE chip, inline CPU and RAM cards, refresh footer.
+- **Compact (4×3):** adds stacked CPU/RAM value + real progress bars.
+- **Medium/Large (4×4 and up):** full card — CPU/RAM cards, 2×2
+  temperature/uptime/RX/TX grid, freshness footer.
+
+The normal card uses `wrapContentHeight()` and explicit, consistent section
+gaps (header → CPU/RAM → temperature/uptime → RX/TX → footer). There are no
+weighted vertical spacers, so a tall launcher cell does not push telemetry
+sections apart; surplus space stays outside the card. The same
+`MachineWidgetContent` component backs both widget providers.
+
+States (rendered from DataStore truth, never simulated): `EMPTY` (never
+received), `LIVE` (green, only when status is online and receipt ≤ 15 s old),
+`DELAYED`, `STALE` (amber), `OFFLINE` (red), `DEGRADED`, `UNKNOWN` (machine not
+yet in the snapshot), and `GATEWAY_UNREACHABLE` (keeps cached metrics, distinct
+from node offline). Null metrics render `n/a` and an empty track, never `0`.
+
+Tapping a card opens `homelabmonitor://machine/{nodeId}`; the manifest VIEW
+filter handles cold starts and `MainActivity.onNewIntent` + the bridge method
+handles warm starts. The footer Refresh button performs a real one-shot
+WorkManager fetch. A local-only `WidgetFreshnessWorker` re-renders both widgets
+after telemetry stops so an idle card cannot keep a stale LIVE label indefinitely.
 
 ## Design tokens (from the design system)
 
 ```
-background      #0B1020    surface(glass) #171F35    secondary #202B43
-accent          #7C9CFF    healthy        #34D399    warning   #FBBF24
-critical        #FB7185    text-secondary #9AA8C2
+background      #060910    surface #0D1422    elevated #141D2E
+accent          #7C9CFF    healthy #34D399    warning  #FBBF24
+critical        #FB7185    text-secondary #93A1B8    muted #64748B
 ```
 
 Glance constraint: use only Glance-supported composables (Text, Row, Column, Box,

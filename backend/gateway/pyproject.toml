@@ -40,6 +40,8 @@ dev = [
 [tool.setuptools]
 packages = [
     "app",
+    "app.alembic",
+    "app.alembic.versions",
     "app.api",
     "app.api.routes",
     "app.core",
@@ -48,6 +50,11 @@ packages = [
     "app.domain",
     "app.services",
 ]
+
+[tool.setuptools.package-data]
+# Alembic's env.py and version modules are ordinary package modules; the Mako
+# template is data and must be shipped explicitly for `alembic revision`.
+"app.alembic" = ["script.py.mako"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -26,7 +26,7 @@ jobs:
       - run: uv run pytest
 
   gateway-python:
-    name: Gateway (ruff + pytest)
+    name: Gateway (ruff + pytest + integration)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,10 +36,22 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      # The gateway depends on the agent package by path (shared contract).
+      # The integration suite launches the real agent binary from its own
+      # virtualenv; sync both projects.
+      - run: cd ../agent && uv sync
       - run: uv sync
       - run: uv run ruff check .
       - run: uv run pytest
+
+  gateway-wheel:
+    name: Gateway wheel (non-editable install + migrations)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: bash backend/gateway/scripts/verify_wheel_install.sh
 
   mobile-js:
     name: Mobile (tsc + jest)
@@ -76,7 +88,12 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0" || true
+      - run: |
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" || true
+          # AGP resolves compileSdk 37 as platforms/android-37; the SDK now
+          # installs the versioned android-37.0 directory. Mirror the verified
+          # local setup with a compatibility symlink.
+          sudo ln -sfn "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37" || true
       - run: npm ci
         working-directory: mobile
       - uses: gradle/actions/setup-gradle@v4

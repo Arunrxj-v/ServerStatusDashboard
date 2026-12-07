@@ -103,6 +103,13 @@ data class WidgetUiModel(
     val nodes: List<NodeSnapshot>,
     /** Receipt time of the newest node update, or the last gateway contact if no node is known. */
     val lastUpdateEpochMs: Long?,
+    /**
+     * True when a snapshot has EVER been persisted. This is distinct from
+     * `nodes.isEmpty()`: a snapshot can legitimately contain nodes, none, or
+     * not yet contain a particular machine. Per-machine widgets use it to
+     * separate "no telemetry ever" from "this machine has not reported yet".
+     */
+    val hasSnapshot: Boolean = false,
 )
 
 const val WIDGET_SNAPSHOT_SCHEMA_VERSION = 1
@@ -278,11 +285,19 @@ fun buildWidgetUiModel(
 ): WidgetUiModel {
     val snapshot = parseWidgetSnapshot(snapshotJson)
         ?: return WidgetUiModel(
-            state = WidgetRenderState.EMPTY,
+            // No snapshot has EVER been persisted. The reachability flag is
+            // still meaningful: an unreachable gateway must look different from
+            // a healthy gateway that simply has not delivered telemetry yet.
+            state = if (gatewayReachableKey == false) {
+                WidgetRenderState.GATEWAY_UNREACHABLE
+            } else {
+                WidgetRenderState.EMPTY
+            },
             refreshing = refreshing,
-            gatewayReachable = true,
+            gatewayReachable = gatewayReachableKey ?: true,
             nodes = emptyList(),
             lastUpdateEpochMs = null,
+            hasSnapshot = false,
         )
     val nodes = snapshot.nodes.map { it.copy(freshness = freshnessFor(nowMs, it.receivedAtEpochMs)) }
     val reachable = gatewayReachableKey ?: snapshot.gatewayReachable
@@ -293,5 +308,6 @@ fun buildWidgetUiModel(
         gatewayReachable = reachable,
         nodes = nodes,
         lastUpdateEpochMs = lastUpdate,
+        hasSnapshot = true,
     )
 }

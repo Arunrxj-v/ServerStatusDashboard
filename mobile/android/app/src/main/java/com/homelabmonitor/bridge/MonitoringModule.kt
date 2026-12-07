@@ -14,10 +14,12 @@ import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.homelabmonitor.deeplink.MachineDeepLinks
 import com.homelabmonitor.model.MonitoringStatus
 import com.homelabmonitor.model.ServiceState
 import com.homelabmonitor.model.Transport
 import com.homelabmonitor.network.GatewayClient
+import com.homelabmonitor.network.GatewayValidationException
 import com.homelabmonitor.service.MonitoringService
 import com.homelabmonitor.storage.ClientCredential
 import com.homelabmonitor.storage.DEFAULT_POLL_INTERVAL_SECONDS
@@ -120,6 +122,14 @@ class MonitoringModule(reactContext: ReactApplicationContext) :
                     ),
                 )
                 awaitServiceStarted()
+                // Keep the 15-minute WorkManager fallback warm even while the
+                // FGS owns the live pipeline: if the service dies or spends its
+                // dataSync budget, the widget still refreshes.
+                MonitoringWorker.schedulePeriodic(
+                    appContext,
+                    (parsed.pollIntervalSeconds / 60).coerceAtLeast(15),
+                    ExistingPeriodicWorkPolicy.KEEP,
+                )
                 promise.resolve(null)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -170,10 +180,119 @@ class MonitoringModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * Accepts a validated /overview payload from the React Native data layer and
+     * persists it for the widget. This is deliberately independent of the
+     * foreground service: the dashboard's successful polling must be able to
+     * feed the widget even if the native service has a stale config or is
+     * stopped. The payload is validated with the SAME GatewayClient validator
+     * used by the service/worker, so only real gateway data is persisted.
+     */
+    @ReactMethod
+    fun pushWidgetOverview(overviewJson: String, promise: Promise) {
+        scope.launch {
+            try {
+                MonitoringRepository.persistOverviewRaw(
+                    appContext,
+                    overviewJson,
+                    System.currentTimeMillis(),
+                )
+                WidgetUpdater.go(appContext)
+                promise.resolve(null)
+            } catch (e: GatewayValidationException) {
+                promise.reject(CODE_OVERVIEW, safeMessage(e), e)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                promise.reject(CODE_OVERVIEW, safeMessage(e), e)
+            }
+        }
+    }
+
+    /**
+     * Enables/disables the WorkManager fallback WITHOUT touching the foreground
+     * service. This is the honest "background refresh" control: periodic work
+     * (15-minute system minimum) refreshes the widget from persisted encrypted
+     * credentials. A foreground service remains a separate, user-enabled
+     * choice.
+     */
+    @ReactMethod
+    fun setBackgroundMode(enabled: Boolean, promise: Promise) {
+        scope.launch {
+            try {
+                val store = WidgetDataStore(appContext)
+                if (enabled && !TokenStore(appContext).hasCredentials()) {
+                    promise.reject(
+                        CODE_BACKGROUND,
+                        "Connect to the gateway first; background refresh needs stored credentials.",
+                    )
+                    return@launch
+                }
+                store.setBackgroundModeUserEnabled(enabled)
+                if (enabled) {
+                    val seconds = store.readPollIntervalSeconds() ?: DEFAULT_POLL_INTERVAL_SECONDS
+                    MonitoringWorker.schedulePeriodic(
+                        appContext,
+                        (seconds / 60).coerceAtLeast(15),
+                        ExistingPeriodicWorkPolicy.UPDATE,
+                    )
+                    MonitoringWorker.scheduleOneShotNow(appContext)
+                } else {
+                    WorkManager.getInstance(appContext)
+                        .cancelUniqueWork(MonitoringWorker.PERIODIC_WORK_NAME)
+                    WorkManager.getInstance(appContext)
+                        .cancelUniqueWork(MonitoringWorker.ONE_SHOT_WORK_NAME)
+                }
+                promise.resolve(null)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                promise.reject(CODE_BACKGROUND, safeMessage(e), e)
+            }
+        }
+    }
+
+    /**
+     * The RN data layer observed a failed gateway request. Flip the widget's
+     * gateway reachability flag without touching the last valid snapshot, so
+     * the widget can honestly show "gateway unreachable" while retaining the
+     * last known metrics. The flag is set back to true by any successful
+     * overview push or native fetch.
+     */
+    @ReactMethod
+    fun markWidgetGatewayUnreachable(promise: Promise) {
+        scope.launch {
+            try {
+                MonitoringRepository.markGatewayUnreachable(appContext)
+                WidgetUpdater.go(appContext)
+                promise.resolve(null)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                promise.reject(CODE_OVERVIEW, safeMessage(e), e)
+            }
+        }
+    }
+
     /** Promise of the current MonitoringStatus (running, serviceState, transport, lastUpdateEpochMs, lastError). */
     @ReactMethod
     fun getMonitoringStatus(promise: Promise) {
         scope.launch { promise.resolve(statusToMap(MonitoringRepository.status.value)) }
+    }
+
+    /**
+     * Returns and clears a machine deep link that arrived while the app was
+     * already running (`singleTask` + `onNewIntent`). Cold-start links are
+     * handled by React Navigation's Linking initial-URL path. The value is a
+     * node ID only — never a URL, credential or token.
+     */
+    @ReactMethod
+    fun consumePendingMachineDeepLink(promise: Promise) {
+        try {
+            promise.resolve(MachineDeepLinks.consume())
+        } catch (e: Exception) {
+            promise.reject(CODE_DEEPLINK, safeMessage(e), e)
+        }
     }
 
     /** One-shot fetch + widget refresh — same path as the widget's Refresh button. */
@@ -238,9 +357,20 @@ class MonitoringModule(reactContext: ReactApplicationContext) :
         }
         scope.launch {
             try {
-                WidgetDataStore(appContext).writeConfig(parsed.gatewayUrl, parsed.pollIntervalSeconds)
+                val store = WidgetDataStore(appContext)
+                store.writeConfig(parsed.gatewayUrl, parsed.pollIntervalSeconds)
                 TokenStore(appContext).saveCredentials(ClientCredential(parsed.clientId, parsed.clientSecret))
                 TokenStore(appContext).clearTokens()
+                // Repair/reschedule the fallback with the new connection even if
+                // the foreground service is currently stopped. This is the path
+                // that heals drift after the user edits the gateway URL.
+                if (store.readBackgroundModeUserEnabled()) {
+                    MonitoringWorker.schedulePeriodic(
+                        appContext,
+                        (parsed.pollIntervalSeconds / 60).coerceAtLeast(15),
+                        ExistingPeriodicWorkPolicy.UPDATE,
+                    )
+                }
 
                 val before = MonitoringRepository.status.value
                 when {
@@ -416,5 +546,8 @@ class MonitoringModule(reactContext: ReactApplicationContext) :
         private const val CODE_STOP = "E_STOP_MONITORING"
         private const val CODE_REFRESH = "E_REFRESH_WIDGET"
         private const val CODE_UPDATE = "E_UPDATE_GATEWAY"
+        private const val CODE_OVERVIEW = "E_WIDGET_OVERVIEW"
+        private const val CODE_BACKGROUND = "E_BACKGROUND_MODE"
+        private const val CODE_DEEPLINK = "E_MACHINE_DEEPLINK"
     }
 }

@@ -15,6 +15,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppNavigationContainer } from './src/navigation';
 import { createQueryClient } from './src/state/queries';
 import { bootstrapSession } from './src/state/session';
+import { WidgetSyncBridge } from './src/native/WidgetSyncBridge';
 
 function App(): React.JSX.Element {
   const queryClient = useMemo(() => createQueryClient(), []);
@@ -28,6 +29,7 @@ function App(): React.JSX.Element {
       <SafeAreaProvider>
         <QueryClientProvider client={queryClient}>
           <StatusBar barStyle="light-content" />
+          <WidgetSyncBridge />
           <AppNavigationContainer />
         </QueryClientProvider>
       </SafeAreaProvider>

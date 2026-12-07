@@ -1,7 +1,6 @@
 /**
- * Tag — Docker state/health labels. The word is the source of truth; the
- * tone only reinforces it. Pairs with a dot so the label is never
- * color-only.
+ * Tag — Docker/state labels. The word is the source of truth; the tone only
+ * reinforces it. Pairs with a dot so the label is never color-only.
  */
 
 import React from 'react';
@@ -36,19 +35,19 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     backgroundColor: palette.bg.elevated,
     borderRadius: radius.chip,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
     alignSelf: 'flex-start',
   },
   dot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   label: {
-    fontSize: 11,
-    fontWeight: '600',
+    fontSize: 10,
+    fontWeight: '700',
     textTransform: 'uppercase',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
 });

@@ -62,14 +62,16 @@ def test_once_rejects_missing_node_id(tmp_path, capsys):
 
 
 def test_check_config_ok(config_file, monkeypatch, capsys):
-    monkeypatch.setenv("HOMELAB_AGENT_TOKEN", "check-secret")
+    monkeypatch.setenv("HOMELAB_AGENT_CLIENT_ID", "agent-once")
+    monkeypatch.setenv("HOMELAB_AGENT_CLIENT_SECRET", "check-secret")
     code = main(["--check-config", "--config", str(config_file)])
     assert code == 0
     assert "configuration OK" in capsys.readouterr().out
 
 
-def test_check_config_fails_without_token(config_file, monkeypatch):
-    monkeypatch.delenv("HOMELAB_AGENT_TOKEN", raising=False)
+def test_check_config_fails_without_credentials(config_file, monkeypatch):
+    for name in ("HOMELAB_AGENT_CLIENT_ID", "HOMELAB_AGENT_CLIENT_SECRET", "HOMELAB_AGENT_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     code = main(["--check-config", "--config", str(config_file)])
     assert code == 2
 
@@ -94,7 +96,8 @@ def test_bad_config_file_exits_2(tmp_path):
 
 
 def test_print_config_redacts_secrets(config_file, monkeypatch, capsys):
-    monkeypatch.setenv("HOMELAB_AGENT_TOKEN", "super-secret-value")
+    monkeypatch.setenv("HOMELAB_AGENT_CLIENT_ID", "agent-once")
+    monkeypatch.setenv("HOMELAB_AGENT_CLIENT_SECRET", "super-secret-value")
     code = main(["--print-config", "--config", str(config_file)])
     assert code == 0
     out = capsys.readouterr().out

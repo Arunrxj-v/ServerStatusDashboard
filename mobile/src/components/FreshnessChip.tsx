@@ -1,8 +1,7 @@
 /**
- * FreshnessChip — present on EVERY data surface. Recomputes the freshness
- * bucket locally from the receipt epoch at render time (ADR-005) and shows
- * the honest age: "live · updated 3m ago". Stale data is always visually
- * and textually distinguishable from live data.
+ * FreshnessChip — every data surface shows the honest freshness bucket and
+ * age computed from the gateway receipt time. Stale data is always visually
+ * and textually distinct from live data.
  */
 
 import React from 'react';
@@ -12,10 +11,8 @@ import { freshnessColor, freshnessFromReceipt } from '../domain/status';
 import { palette, radius, spacing, type } from '../theme/tokens';
 
 export interface FreshnessChipProps {
-  /** Receipt epoch (ms) of the data being labeled — the only trusted clock. */
   receivedAtMs: number | null;
   nowMs: number;
-  /** Gateway-unreachable / service-offline marker. */
   offline?: boolean;
   testID?: string;
 }
@@ -28,8 +25,7 @@ export function FreshnessChip({
 }: FreshnessChipProps): React.JSX.Element {
   const bucket = freshnessFromReceipt(receivedAtMs, nowMs);
   const age = ageSeconds(receivedAtMs, nowMs);
-  const ageText =
-    receivedAtMs === null ? 'no data yet' : formatAge(age);
+  const ageText = receivedAtMs === null ? 'no data yet' : formatAge(age);
 
   const word = offline
     ? 'offline'
@@ -41,14 +37,12 @@ export function FreshnessChip({
   return (
     <View
       accessible
+      accessibilityRole="text"
       accessibilityLabel={`${word} data, ${ageText}`}
       testID={testID}
       style={styles.chip}
     >
-      <View
-        style={[styles.dot, { backgroundColor: color }]}
-        accessibilityLabel={`${word} indicator`}
-      />
+      <View style={[styles.dot, { backgroundColor: color }]} />
       <Text style={[styles.word, { color }]}>{word}</Text>
       <Text style={styles.age}>{ageText}</Text>
     </View>
@@ -59,25 +53,27 @@ const styles = StyleSheet.create({
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: spacing.xs,
     backgroundColor: palette.bg.elevated,
     borderRadius: radius.chip,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs + 2,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
     alignSelf: 'flex-start',
   },
   dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   word: {
     ...type.caption,
-    fontWeight: '600',
+    fontSize: 10,
+    fontWeight: '700',
     textTransform: 'uppercase',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
   age: {
     ...type.caption,
+    fontSize: 11,
   },
 });

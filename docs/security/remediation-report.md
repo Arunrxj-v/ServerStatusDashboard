@@ -13,7 +13,7 @@ re-run.
 - **Root cause**: dev dependency pinned `pytest>=8,<9`.
 - **Fix**: bumped to `pytest>=9.0.3,<10` in `backend/agent` and
   `backend/gateway`, lockfiles regenerated with `uv sync`.
-- **Verification**: agent suite `150 passed`; gateway `110 passed`;
+- **Verification** (at that time): agent suite `150 passed`; gateway `110 passed` (current: 174 / 116);
   `pip-audit` → "No known vulnerabilities found" in both projects.
 - **Status**: FIXED.
 
@@ -71,3 +71,69 @@ re-run.
 - Multi-ABI native builds exceed the dev machine's build timeout; the debug
   build is pinned to `arm64-v8a` (the phone's ABI). Release builds for other
   ABIs are a CI concern.
+
+---
+
+# Round 2 — Deployment-blocking remediation (2026-12-07)
+
+### R6 — Agent could not authenticate (critical)
+
+- **Evidence:** `app/transport.py` sent the token-file value directly as
+  `Authorization: Bearer`; the installer wrote the client **secret** there; the
+  gateway only accepts access tokens (15-min TTL); no token exchange or refresh
+  existed in the agent.
+- **Fix:** `app/auth.py` + `app/credentials.py` implement the full OAuth-style
+  lifecycle: client credential → access/refresh tokens, proactive refresh,
+  one forced refresh per 401, full exchange fallback on rejected refresh,
+  atomic 0600 token-state persistence, credentials-file reload for rotation.
+  `security.token_file`/`HOMELAB_AGENT_TOKEN` are deprecated and ignored.
+- **Verification:** 174 agent tests; 5 full-stack tests run the real agent
+  against the real gateway with a 2 s access-token TTL, proving refresh
+  rotation, persistence and continued telemetry; invalid credentials fail
+  safely and recover after a credentials-file rotation; reuse/revocation
+  proven against the real gateway.
+
+### R7 — Installer wrote an unreadable credential and asked for the wrong thing
+
+- **Evidence:** `/etc/homelab/agent/token` was written `root:root` 0600 (the
+  service user could not read it), and the prompt asked for a raw "agent token"
+  that was actually the client secret.
+- **Fix:** `deploy/install-agent.sh` now accepts `--client-id` and a hidden
+  prompt/`--client-secret-file`, writes `/etc/homelab/agent/credentials` as
+  `homelab-agent:homelab-agent` 0600 (secret via stdin, never argv), verifies
+  readability before starting, reports `auth_state`, preserves existing
+  collection settings, and migrates deprecated config keys.
+- **Verification:** `bash -n`; `--dry-run`; simulated old-config migration is
+  valid YAML; integration tests use the same credential-file model.
+
+### R8 — Gateway migrations missing from installed packages (critical)
+
+- **Evidence:** `GATEWAY_ROOT = Path(__file__).parent.parent.parent` pointed at
+  `site-packages` for non-editable installs; `alembic/` was not packaged.
+  `install-gateway.sh` and the Docker image therefore failed at `migrate`.
+- **Fix:** migrations moved to `app/alembic`, listed as package modules/data in
+  `pyproject.toml`, resolved via
+  `importlib.resources.files("app.db").parent / "alembic"` (anchored to the
+  gateway-only `app.db` package because the shared agent also installs `app`).
+- **Verification:** editable suite (116 tests), wheel-content test, and
+  `scripts/verify_wheel_install.sh` (fresh venv, non-editable wheel install,
+  `homelab-gateway migrate`, schema assertion). The installer's exact
+  pip-from-source install path was also exercised successfully.
+
+### R9 — Contradictory legacy documentation
+
+- **Evidence:** top-level `docs/deployment.md`, `docs/troubleshooting.md`,
+  `docs/security.md`, `docs/api-contract.md` described an HMAC scheme that was
+  never implemented, old `deployment/scripts` paths and static tokens.
+- **Fix:** replaced with accurate pointers/summaries; updated architecture,
+  agent/gateway READMEs, deployment runbooks, configuration and troubleshooting,
+  ADR-018/019, and security docs.
+- **Verification:** `grep` for the old token/HMAC instructions is clean except
+  for intentional deprecation warnings.
+
+## Round 2 security scans
+
+- `bandit` (agent, gateway): **No issues identified**
+- `pip-audit` (both): **No known vulnerabilities found**
+- `npm audit --omit=dev`: **0 vulnerabilities**
+- Secret scan: **clean**

@@ -48,6 +48,23 @@ service, worker, bridge, storage). Manual on-device checklist: see
 `docs/deployment/android-build.md` (install from launcher, resize, stale/offline
 states, FGS lifecycle, reboot, battery saver).
 
+## Cross-component integration (new)
+
+`backend/gateway/tests/test_agent_integration.py` runs the real FastAPI app
+(lifespan, migrations, SQLite, auth service, rate limits), creates credentials
+with the real admin CLI, launches the real `homelab-agent` console script, and
+asserts over real HTTP:
+
+- initial client-credential exchange and telemetry ingestion;
+- access-token expiry + refresh rotation (2 s TTL) with token-state persistence;
+- recovery when the gateway starts after the agent (real network failure);
+- invalid credential → fail-safe → credentials-file rotation recovery;
+- refresh reuse detection, credential-wide token revocation, CLI revocation.
+
+`tests/test_packaging.py` + `scripts/verify_wheel_install.sh` prove migrations
+work in non-editable installations (fresh venv, schema assertion). No mock
+bypasses authentication in these tests.
+
 ## End-to-end scenarios (mapped)
 
 Both online, one node offline, gateway down, agent stopped, high CPU/RAM, low

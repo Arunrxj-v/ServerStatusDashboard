@@ -31,10 +31,10 @@ object Format {
         return String.format(Locale.ROOT, "%.1f%%", value)
     }
 
-    /** 45.2 -> "45.2 °C"; null -> "n/a". */
+    /** 45.2 -> "45.2°C" (matches the React Native formatter); null -> "n/a". */
     fun temperatureCelsius(value: Double?): String {
         if (value == null || value.isNaN() || value.isInfinite()) return NOT_AVAILABLE
-        return String.format(Locale.ROOT, "%.1f °C", value)
+        return String.format(Locale.ROOT, "%.1f°C", value)
     }
 
     /** 864000 -> "10d 0h"; 3600 -> "1h 0m"; 59 -> "59s"; null -> "n/a". */

@@ -25,6 +25,8 @@ from app.services.auth_service import AuthService, TicketRegistry
 
 router = APIRouter(prefix="/api/v1/auth")
 
+_AUTH_SCHEME = "bearer"  # response field, not a secret
+
 # api-v1 rate limits: token/refresh 10/min per source address; ws-ticket 30/min per credential.
 _rl_auth = rate_limit_address("auth_rate_per_min")
 _rl_ws_ticket = rate_limit_credential("ws_ticket_rate_per_min", require_client)
@@ -71,7 +73,7 @@ async def issue_token(
     return TokenResponse(
         access_token=pair.access_token,
         refresh_token=pair.refresh_token,
-        token_type="bearer",
+        token_type=_AUTH_SCHEME,
         expires_in=pair.expires_in,
     )
 
@@ -87,7 +89,7 @@ async def refresh_token(
     return TokenResponse(
         access_token=pair.access_token,
         refresh_token=pair.refresh_token,
-        token_type="bearer",
+        token_type=_AUTH_SCHEME,
         expires_in=pair.expires_in,
     )
 

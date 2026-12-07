@@ -9,8 +9,8 @@
 ### Wave A — parallel implementation
 | Agent | Owned paths (exhaustive) |
 |---|---|
-| SG2 Linux agent | `backend/agent/app/{__main__,main,config,scheduler,transport,version}.py`, `backend/agent/app/collectors/{__init__,base,cpu,memory,network,storage,processes,system,temperature,gpu}.py`, `backend/agent/tests/**`, `backend/agent/pyproject.toml` (dev deps only), `backend/agent/README.md`, `backend/agent/config.yaml` (may extend) |
-| SG3 Gateway | `backend/gateway/**` except `app/api/routes/docker.py` + `tests/test_docker_api.py` (SG6) |
+| SG2 Linux agent | `backend/agent/app/{__main__,main,config,scheduler,transport,version,auth,credentials,retry}.py`, `backend/agent/app/collectors/{__init__,base,cpu,memory,network,storage,processes,system,temperature,gpu}.py`, `backend/agent/tests/**`, `backend/agent/pyproject.toml` (dev deps only), `backend/agent/README.md`, `backend/agent/config.yaml` (may extend) |
+| SG3 Gateway | `backend/gateway/**` except `app/api/routes/docker.py` + `tests/test_docker_api.py` (SG6); includes `app/alembic` migrations and the integration/packaging tests |
 | SG4 Mobile UI | `mobile/src/**`, `mobile/__tests__/**`, `mobile/package.json` (deps/scripts only via npm install), `mobile/tsconfig.json`, `mobile/jest.config.js`, `mobile/index.js` wiring |
 | SG5 Native Android | `mobile/android/**` |
 

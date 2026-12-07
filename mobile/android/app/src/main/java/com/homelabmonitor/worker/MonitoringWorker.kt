@@ -127,9 +127,14 @@ class MonitoringWorker(appContext: Context, params: WorkerParameters) :
             MonitoringRepository.update { it.copy(lastError = message) }
             return Result.failure()
         } finally {
-            // Always clear the transient "Refreshing…" footer, success or not.
+            // Always clear the transient "Refreshing…" footer, success or not,
+            // and re-render both machine widgets. On network/auth failure this
+            // is what turns a stale cached card into an honest STALE/OFFLINE
+            // state instead of leaving it visually frozen at "Refreshing…" or
+            // at an old LIVE chip.
             try {
                 store.setRefreshing(false)
+                WidgetUpdater.go(applicationContext)
             } catch (e: Exception) {
                 Log.w(TAG, "failed to clear refreshing flag: ${safeErrorMessage(e)}")
             }

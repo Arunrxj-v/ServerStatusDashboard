@@ -2,7 +2,16 @@
 
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { glassCard, layout, palette, radius, spacing, type } from '../theme/tokens';
+import { AlertTriangle } from 'lucide-react-native';
+import {
+  glassCard,
+  iconSize,
+  layout,
+  palette,
+  radius,
+  spacing,
+  type,
+} from '../theme/tokens';
 
 export interface ErrorStateProps {
   title?: string;
@@ -21,6 +30,13 @@ export function ErrorState({
 }: ErrorStateProps): React.JSX.Element {
   return (
     <View style={[glassCard, styles.card]} testID={testID}>
+      <View style={styles.iconWrap}>
+        <AlertTriangle
+          size={iconSize.lg}
+          color={palette.status.critical}
+          strokeWidth={1.8}
+        />
+      </View>
       <Text style={styles.title}>{title}</Text>
       <Text style={styles.message}>{message ?? 'Unknown error.'}</Text>
       {onRetry ? (
@@ -43,16 +59,23 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     alignItems: 'flex-start',
   },
+  iconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.inner,
+    backgroundColor: 'rgba(251,113,133,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: {
-    ...type.body,
+    ...type.bodyStrong,
+    fontSize: 16,
     color: palette.status.critical,
-    fontWeight: '600',
   },
   message: {
     ...type.body,
     color: palette.text.secondary,
-    fontSize: 13,
-    lineHeight: 19,
+    lineHeight: 20,
   },
   retry: {
     minHeight: layout.touchTarget,
@@ -64,8 +87,7 @@ const styles = StyleSheet.create({
     borderColor: palette.border.subtle,
   },
   retryLabel: {
-    ...type.body,
+    ...type.bodyStrong,
     color: palette.accent.primary,
-    fontWeight: '600',
   },
 });

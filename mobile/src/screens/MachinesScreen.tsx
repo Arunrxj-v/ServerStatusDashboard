@@ -1,7 +1,5 @@
 /**
- * MachinesScreen — thin node picker: live NodeCards linking to
- * MachineDetail. Counts toward the 8 contract screens as the
- * "machine picker" half of Machine details.
+ * MachinesScreen — node picker: live NodeCards linking to MachineDetail.
  */
 
 import React from 'react';
@@ -40,7 +38,9 @@ export function MachinesScreen(): React.JSX.Element {
       />
     );
   } else if (overview.isPending && !overview.data) {
-    body = <LoadingSkeleton rows={2} rowHeight={150} testID="machines-skeleton" />;
+    body = (
+      <LoadingSkeleton rows={2} rowHeight={150} testID="machines-skeleton" />
+    );
   } else if (overview.isError) {
     body = (
       <ErrorState
@@ -75,7 +75,7 @@ export function MachinesScreen(): React.JSX.Element {
           ))}
           <Text style={styles.hint}>
             Tap a machine for CPU cores, memory, storage, network, sensors,
-            GPU, system and Docker detail.
+            GPU, Ollama, system and Docker detail.
           </Text>
         </>
       );
@@ -84,6 +84,7 @@ export function MachinesScreen(): React.JSX.Element {
   return (
     <Screen
       title="Machines"
+      subtitle="Two-node infrastructure inventory"
       headerRight={
         connected ? (
           <FreshnessChip
@@ -104,7 +105,7 @@ export function MachinesScreen(): React.JSX.Element {
 const styles = StyleSheet.create({
   hint: {
     ...type.caption,
-    color: palette.text.secondary,
+    color: palette.text.muted,
     textAlign: 'center',
     paddingTop: spacing.sm,
   },

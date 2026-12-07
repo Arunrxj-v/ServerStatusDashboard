@@ -250,6 +250,7 @@ class Scheduler:
             "send_failures": self._stats.send_failures,
             "last_send_ok": self._stats.last_send_ok,
             "last_send_error": self._stats.last_send_error,
+            "auth_state": self._stats.auth_state,
             "clock_synchronized": self._clock_monitor.synchronized,
             "collector_timings_ms": dict(self._timings),
         }
@@ -312,11 +313,13 @@ class Scheduler:
                 pass
 
     async def _sender_loop(self) -> None:
-        assert self._transport is not None
+        transport = self._transport
+        if transport is None:  # pragma: no cover - the task is only started with one
+            return
         while True:
             payload = await self._queue.get()
             try:
-                await self._transport.send_telemetry(payload)
+                await transport.send_telemetry(payload)
             except Exception as exc:  # noqa: BLE001 - transport never raises; belt and braces
                 _log.exception("send failed unexpectedly: %s", exc)
             finally:

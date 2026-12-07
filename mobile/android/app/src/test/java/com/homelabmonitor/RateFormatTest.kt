@@ -46,7 +46,7 @@ class RateFormatTest {
 
     @Test
     fun `temperature renders with unit`() {
-        assertEquals("45.2 °C", Format.temperatureCelsius(45.2))
+        assertEquals("45.2°C", Format.temperatureCelsius(45.2))
         assertEquals("n/a", Format.temperatureCelsius(null))
     }
 

@@ -1,13 +1,20 @@
 /**
- * OverviewScreen — the dashboard: gateway status header (FreshnessChip +
- * reachable state), both machines' NodeCards, Docker cluster strip, Ollama
- * badge when any node reports it, open-alerts preview. Onboarding banner
- * (not a blocker) when no gateway connection is stored.
+ * OverviewScreen — the infrastructure command centre: brand + overall health,
+ * online/offline/alert summary, gateway connection, both machine cards, swarm
+ * strip and open-alert preview. Everything is live REST data with honest
+ * freshness; null metrics are "n/a".
  */
 
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import {
+  Activity,
+  Bell,
+  Server,
+  ServerOff,
+  Wifi,
+} from 'lucide-react-native';
 import { describeApiError } from '../api/client';
 import {
   ageSeconds,
@@ -15,7 +22,7 @@ import {
   parseTimestamp,
 } from '../domain/format';
 import { alertSeverityColor } from '../domain/status';
-import type { Alert } from '../domain/types';
+import type { Alert, OverviewNode } from '../domain/types';
 import { useNow } from '../hooks/useNow';
 import { useAlerts } from '../hooks/useAlerts';
 import { useOverview } from '../hooks/useOverview';
@@ -29,11 +36,15 @@ import { NodeCard } from '../components/NodeCard';
 import { Screen } from '../components/Screen';
 import { SectionHeader } from '../components/SectionHeader';
 import { StatusDot } from '../components/StatusDot';
+import { SummaryTile } from '../components/SummaryTile';
+import { Tag } from '../components/Tag';
 import { useSession } from '../state/session';
 import {
   glassCard,
+  iconSize,
   layout,
   palette,
+  radius,
   spacing,
   type,
 } from '../theme/tokens';
@@ -70,15 +81,13 @@ export function OverviewScreen(): React.JSX.Element {
 
   if (!connected) {
     body = (
-      <>
-        <EmptyState
-          title="No gateway connected"
-          message="Add your gateway URL and client credential in Settings. The Homelab Monitor credential is created on the gateway host with the admin CLI."
-          actionLabel="Open Settings"
-          onAction={openSettings}
-          testID="overview-onboarding"
-        />
-      </>
+      <EmptyState
+        title="No gateway connected"
+        message="Add your gateway URL and client credential in Settings. The Homelab Monitor credential is created on the gateway host with the admin CLI."
+        actionLabel="Open Settings"
+        onAction={openSettings}
+        testID="overview-onboarding"
+      />
     );
   } else if (overview.isPending && !overview.data) {
     body = <LoadingSkeleton rows={4} testID="overview-skeleton" />;
@@ -96,6 +105,13 @@ export function OverviewScreen(): React.JSX.Element {
     const data = overview.data;
     body = data ? (
       <>
+        <CommandHero
+          nodes={data.nodes}
+          openAlerts={alertsQuery.data?.alerts.length ?? 0}
+          receivedAtMs={overview.dataUpdatedAt}
+          nowMs={nowMs}
+        />
+        <SummaryRow nodes={data.nodes} openAlerts={alertsQuery.data?.alerts.length ?? 0} />
         <GatewayHeader
           reachable={!overview.isError}
           gatewayUrl={gatewayUrl}
@@ -136,9 +152,146 @@ export function OverviewScreen(): React.JSX.Element {
 
   return (
     <Screen title="Overview" headerRight={headerChip}>
-      {sessionError ? <SessionErrorBanner message={sessionError} onOpenSettings={openSettings} /> : null}
+      {sessionError ? (
+        <SessionErrorBanner
+          message={sessionError}
+          onOpenSettings={openSettings}
+        />
+      ) : null}
       {body}
     </Screen>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Command centre hero
+// ---------------------------------------------------------------------------
+
+function CommandHero({
+  nodes,
+  openAlerts,
+  receivedAtMs,
+  nowMs,
+}: {
+  nodes: OverviewNode[];
+  openAlerts: number;
+  receivedAtMs: number;
+  nowMs: number;
+}): React.JSX.Element {
+  const online = nodes.filter(isOnline).length;
+  const total = nodes.length;
+  const anyOffline = nodes.some((node) => node.status === 'offline');
+  const severity =
+    total === 0
+      ? 'unknown'
+      : online === 0
+        ? 'critical'
+        : anyOffline || openAlerts > 0
+          ? 'warning'
+          : 'healthy';
+  const statusWord =
+    severity === 'healthy'
+      ? 'All systems operational'
+      : severity === 'critical'
+        ? 'Infrastructure unavailable'
+        : severity === 'warning'
+          ? 'Attention needed'
+          : 'Waiting for data';
+
+  return (
+    <View style={[glassCard, styles.hero]} testID="overview-hero">
+      <View style={styles.heroTop}>
+        <View style={styles.brandMark}>
+          <Activity
+            size={iconSize.lg}
+            color={palette.accent.primary}
+            strokeWidth={2}
+          />
+        </View>
+        <View style={styles.heroTitleBlock}>
+          <Text style={styles.heroEyebrow}>HOMELAB MONITOR</Text>
+          <Text style={styles.heroTitle}>Infrastructure</Text>
+        </View>
+        <Tag
+          label={
+            severity === 'healthy'
+              ? 'healthy'
+              : severity === 'critical'
+                ? 'critical'
+                : severity === 'warning'
+                  ? 'degraded'
+                  : 'unknown'
+          }
+          severity={
+            severity === 'healthy'
+              ? 'healthy'
+              : severity === 'critical'
+                ? 'critical'
+                : severity === 'warning'
+                  ? 'warning'
+                  : 'unknown'
+          }
+        />
+      </View>
+      <Text style={styles.heroStatus}>{statusWord}</Text>
+      <View style={styles.heroMetaRow}>
+        <Text style={styles.heroMeta}>
+          {online}/{total} machines online
+        </Text>
+        <Text style={styles.heroMetaDot}>·</Text>
+        <Text style={styles.heroMeta}>
+          {openAlerts} open alert{openAlerts === 1 ? '' : 's'}
+        </Text>
+        <Text style={styles.heroMetaDot}>·</Text>
+        <FreshnessChip receivedAtMs={receivedAtMs} nowMs={nowMs} />
+      </View>
+    </View>
+  );
+}
+
+function SummaryRow({
+  nodes,
+  openAlerts,
+}: {
+  nodes: OverviewNode[];
+  openAlerts: number;
+}): React.JSX.Element {
+  const online = nodes.filter(isOnline).length;
+  const offline = nodes.filter((node) => node.status === 'offline').length;
+  return (
+    <View style={styles.summaryRow}>
+      <SummaryTile
+        icon={Server}
+        label="Machines"
+        value={String(nodes.length)}
+        tone="accent"
+      />
+      <SummaryTile
+        icon={Wifi}
+        label="Online"
+        value={String(online)}
+        tone={online === nodes.length && nodes.length > 0 ? 'healthy' : 'warning'}
+      />
+      <SummaryTile
+        icon={ServerOff}
+        label="Offline"
+        value={String(offline)}
+        tone={offline > 0 ? 'critical' : 'neutral'}
+      />
+      <SummaryTile
+        icon={Bell}
+        label="Alerts"
+        value={String(openAlerts)}
+        tone={openAlerts > 0 ? 'warning' : 'healthy'}
+      />
+    </View>
+  );
+}
+
+function isOnline(node: OverviewNode): boolean {
+  return (
+    (node.status === 'online' || node.status === 'degraded') &&
+    node.freshness !== 'stale'
   );
 }
 
@@ -160,20 +313,27 @@ function GatewayHeader({
   return (
     <View style={[glassCard, styles.gatewayCard]} testID="overview-gateway-header">
       <View style={styles.gatewayRow}>
-        <StatusDot
-          color={reachable ? palette.status.healthy : palette.status.critical}
-          label={reachable ? 'Gateway reachable' : 'Gateway unreachable'}
-        />
-        <Text style={styles.gatewayLabel}>
-          {reachable ? 'Gateway reachable' : 'Gateway unreachable'}
-        </Text>
+        <View style={styles.gatewayIcon}>
+          <Wifi
+            size={iconSize.md}
+            color={
+              reachable ? palette.status.healthy : palette.status.critical
+            }
+            strokeWidth={2}
+          />
+        </View>
+        <View style={styles.gatewayText}>
+          <Text style={styles.gatewayLabel}>
+            {reachable ? 'Gateway reachable' : 'Gateway unreachable'}
+          </Text>
+          {gatewayUrl ? (
+            <Text style={styles.gatewayUrl} numberOfLines={1}>
+              {gatewayUrl}
+            </Text>
+          ) : null}
+        </View>
         <FreshnessChip receivedAtMs={receivedAtMs} nowMs={nowMs} />
       </View>
-      {gatewayUrl ? (
-        <Text style={styles.gatewayUrl} numberOfLines={1}>
-          {gatewayUrl}
-        </Text>
-      ) : null}
     </View>
   );
 }
@@ -182,7 +342,11 @@ function GatewayHeader({
 // Docker cluster strip
 // ---------------------------------------------------------------------------
 
-function ClusterStrip({ data }: { data: NonNullable<ReturnType<typeof useOverview>['data']> }): React.JSX.Element {
+function ClusterStrip({
+  data,
+}: {
+  data: NonNullable<ReturnType<typeof useOverview>['data']>;
+}): React.JSX.Element {
   const cluster = data.cluster;
   const swarmActive = cluster.swarm === true;
   const nodeCount = cluster.node_count ?? data.nodes.length;
@@ -191,7 +355,7 @@ function ClusterStrip({ data }: { data: NonNullable<ReturnType<typeof useOvervie
 
   return (
     <View>
-      <SectionHeader title="Docker Swarm" />
+      <SectionHeader title="Docker Swarm" icon={Activity} />
       <View style={styles.stripRow}>
         {!swarmActive ? (
           <Chip
@@ -199,9 +363,14 @@ function ClusterStrip({ data }: { data: NonNullable<ReturnType<typeof useOvervie
           />
         ) : (
           <>
-            <Chip label={`Swarm · ${nodeCount} node${nodeCount === 1 ? '' : 's'}`} tone="accent" />
             <Chip
-              label={`${cluster.manager_count ?? 0} manager${(cluster.manager_count ?? 0) === 1 ? '' : 's'}`}
+              label={`Swarm · ${nodeCount} node${nodeCount === 1 ? '' : 's'}`}
+              tone="accent"
+            />
+            <Chip
+              label={`${cluster.manager_count ?? 0} manager${
+                (cluster.manager_count ?? 0) === 1 ? '' : 's'
+              }`}
             />
             {ready !== null ? (
               <Chip
@@ -217,10 +386,14 @@ function ClusterStrip({ data }: { data: NonNullable<ReturnType<typeof useOvervie
 }
 
 // ---------------------------------------------------------------------------
-// Ollama badge (only when a node actually reports it)
+// Ollama badge
 // ---------------------------------------------------------------------------
 
-function OllamaBadge({ data }: { data: NonNullable<ReturnType<typeof useOverview>['data']> }): React.JSX.Element | null {
+function OllamaBadge({
+  data,
+}: {
+  data: NonNullable<ReturnType<typeof useOverview>['data']>;
+}): React.JSX.Element | null {
   const hosts = data.nodes.filter((node) => node.ollama_available === true);
   if (hosts.length === 0) {
     return null;
@@ -260,6 +433,7 @@ function AlertsPreview({
     <View>
       <SectionHeader
         title="Open alerts"
+        icon={Bell}
         right={
           <TouchableOpacity
             accessibilityRole="button"
@@ -298,17 +472,15 @@ export function AlertRow({
   const age = ageSeconds(openedAtMs, nowMs);
   return (
     <View style={styles.alertRow}>
+      <StatusDot
+        color={alertSeverityColor(alert.severity)}
+        label={`Severity ${alert.severity ?? 'unknown'}`}
+        size={8}
+      />
       <View style={styles.alertTextColumn}>
-        <View style={styles.alertTitleRow}>
-          <StatusDot
-            color={alertSeverityColor(alert.severity)}
-            label={`Severity ${alert.severity ?? 'unknown'}`}
-            size={8}
-          />
-          <Text style={styles.alertRule} numberOfLines={1}>
-            {alert.rule}
-          </Text>
-        </View>
+        <Text style={styles.alertRule} numberOfLines={1}>
+          {alert.rule}
+        </Text>
         <Text style={styles.meta}>
           {alert.node_id ?? 'cluster'} · {formatAge(age)}
           {alert.details ? ` · ${alert.details}` : ''}
@@ -344,22 +516,87 @@ function SessionErrorBanner({
 }
 
 const styles = StyleSheet.create({
-  gatewayCard: {
+  hero: {
     padding: layout.cardPadding,
     gap: spacing.sm,
+    overflow: 'hidden',
+  },
+  heroTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  brandMark: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.inner,
+    backgroundColor: palette.accent.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroTitleBlock: {
+    flex: 1,
+    gap: 1,
+  },
+  heroEyebrow: {
+    ...type.eyebrow,
+    fontSize: 9,
+  },
+  heroTitle: {
+    ...type.bodyStrong,
+    fontSize: 18,
+    letterSpacing: -0.2,
+  },
+  heroStatus: {
+    ...type.body,
+    color: palette.text.secondary,
+  },
+  heroMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  heroMeta: {
+    ...type.caption,
+    fontSize: 11,
+  },
+  heroMetaDot: {
+    ...type.caption,
+    color: palette.text.muted,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  gatewayCard: {
+    padding: layout.cardPadding,
   },
   gatewayRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
   },
-  gatewayLabel: {
-    ...type.body,
-    fontWeight: '600',
+  gatewayIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.chip,
+    backgroundColor: palette.bg.elevated,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gatewayText: {
     flex: 1,
+    gap: 1,
+  },
+  gatewayLabel: {
+    ...type.bodyStrong,
+    fontSize: 14,
   },
   gatewayUrl: {
     ...type.caption,
+    fontSize: 11,
   },
   stripRow: {
     flexDirection: 'row',
@@ -371,29 +608,25 @@ const styles = StyleSheet.create({
     gap: spacing.md,
   },
   alertRow: {
-    gap: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
   },
   alertTextColumn: {
     flex: 1,
     gap: 2,
   },
-  alertTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
   alertRule: {
-    ...type.body,
-    fontWeight: '600',
+    ...type.bodyStrong,
     flex: 1,
   },
   meta: {
     ...type.caption,
   },
   viewAll: {
-    ...type.body,
+    ...type.bodyStrong,
     color: palette.accent.primary,
-    fontWeight: '600',
+    fontSize: 13,
   },
   banner: {
     flexDirection: 'row',

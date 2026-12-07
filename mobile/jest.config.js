@@ -18,12 +18,13 @@ module.exports = {
   setupFiles: [require.resolve('@react-native/jest-preset/jest/setup.js')],
   setupFilesAfterEnv: ['@testing-library/react-native'],
   transformIgnorePatterns: [
-    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|react-native-|@react-native-async-storage|@react-navigation|react-native-screens|react-native-keychain|victory-native|react-native-skia|@shopify|d3-)/)',
+    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|react-native-|@react-native-async-storage|@react-navigation|react-native-screens|react-native-keychain|react-native-svg|lucide-react-native|victory-native|react-native-skia|@shopify|d3-)/)',
   ],
   moduleNameMapper: {
     '^@react-native-async-storage/async-storage$':
       '<rootDir>/jest/mocks/asyncStorageMock.js',
     '^react-native-keychain$': '<rootDir>/jest/mocks/keychainMock.js',
+    '^lucide-react-native$': '<rootDir>/jest/mocks/lucideMock.js',
   },
   testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/'],
 };

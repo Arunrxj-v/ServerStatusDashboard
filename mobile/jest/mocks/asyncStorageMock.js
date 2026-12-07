@@ -1,3 +1,4 @@
+/* global jest */
 /**
  * Deterministic in-memory AsyncStorage mock.
  *

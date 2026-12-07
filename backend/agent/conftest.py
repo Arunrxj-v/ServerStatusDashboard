@@ -56,11 +56,15 @@ class FakeTransport:
 
 @pytest.fixture()
 def base_config() -> AgentConfig:
-    """A complete, valid configuration for tests (token provided directly)."""
+    """A complete, valid configuration for tests (client credential supplied)."""
     return AgentConfig(
         agent=AgentSection(node_id="test-node", collection_interval_seconds=2.0),
         gateway=GatewaySection(url="https://gw.tailnet.example"),
-        security=SecuritySection(token_file=None),
+        security=SecuritySection(
+            credentials_file=None,
+            token_state_file=None,
+        ),
         limits=LimitsSection(),
-        token="unit-test-secret",
+        client_id="agent-test",
+        client_secret="unit-test-secret",
     )

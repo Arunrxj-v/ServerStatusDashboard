@@ -1,9 +1,12 @@
 <resources>
     <string name="app_name">HomelabMonitor</string>
 
-    <!-- Widget -->
-    <string name="widget_loading_text">Homelab Monitor — waiting for first update</string>
-    <string name="widget_description">CPU, RAM and honest freshness for both machines at a glance</string>
+    <!-- Widgets -->
+    <string name="widget_loading_text">Loading machine telemetry…</string>
+    <string name="widget_home_server_name">Home Server</string>
+    <string name="widget_home_server_description">Live CPU, RAM, temperature, uptime and network for home-server</string>
+    <string name="widget_hp_laptop_name">HP Laptop</string>
+    <string name="widget_hp_laptop_description">Live CPU, RAM, temperature, uptime and network for hp-laptop</string>
 
     <!-- Monitoring foreground notification -->
     <string name="notif_channel_name">Homelab monitoring</string>

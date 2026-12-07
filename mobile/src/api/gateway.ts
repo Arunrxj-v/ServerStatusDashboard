@@ -103,7 +103,7 @@ function arrayOf(data: unknown, key: string, what: string): unknown[] {
 }
 
 export function createGatewayApi(http: AxiosInstance): GatewayApi {
-  async function get<T>(path: string, what: string): Promise<T> {
+  async function get<T>(path: string, _what: string): Promise<T> {
     const response = await http.get<unknown>(path);
     return response.data as T;
   }

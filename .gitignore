@@ -13,7 +13,8 @@ htmlcov/
 secrets/
 *.token
 .env
-env.*
+.env.*
+*.env
 !.env.example
 
 # Databases
@@ -43,3 +44,8 @@ mobile/android/build/
 mobile/android/local.properties
 *.apk
 *.aab
+
+# Python build artifacts
+build/
+dist/
+*.whl

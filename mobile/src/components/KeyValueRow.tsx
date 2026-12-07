@@ -1,6 +1,6 @@
 /**
- * KeyValueRow — body label (secondary) left, value right. Null values must
- * be passed as null; they render as a dim "n/a" — never 0, never blank.
+ * KeyValueRow — label (secondary) left, value right. Null renders a dim
+ * "n/a" — never 0, never blank.
  */
 
 import React from 'react';
@@ -10,7 +10,6 @@ import { palette, spacing, type } from '../theme/tokens';
 export interface KeyValueRowProps {
   label: string;
   value: string | null;
-  /** Render the value in the warning tone (e.g. "reboot required"). */
   warn?: boolean;
   testID?: string;
 }
@@ -45,19 +44,21 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     gap: spacing.md,
-    minHeight: 22,
+    minHeight: 20,
   },
   label: {
     ...type.caption,
-    paddingTop: 2,
+    color: palette.text.secondary,
+    paddingTop: 1,
   },
   value: {
     ...type.body,
-    fontSize: 14,
+    fontSize: 13,
+    lineHeight: 18,
     textAlign: 'right',
   },
   unavailable: {
-    color: palette.text.secondary,
+    color: palette.text.muted,
   },
   warn: {
     color: palette.status.warning,

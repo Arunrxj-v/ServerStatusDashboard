@@ -1,13 +1,8 @@
 /**
- * SettingsScreen — gateway connection (URL + client credential, "Save &
- * Test" performs a REAL token exchange before persisting anything),
- * monitoring service (native bridge with a live MonitoringStatus chip and
- * the truthful Android 15 dataSync-budget explanation), background
- * (WorkManager) mode, and the in-app polling interval.
- *
- * Honest degradation: when the native module is absent (debug JS-only
- * build), both native toggles are disabled with a clear notice instead of
- * pretending the service exists.
+ * SettingsScreen — gateway connection (real Save & Test token exchange),
+ * monitoring service, WorkManager background mode, widget sync/repair,
+ * polling cadence and about. Secrets are never displayed back; they stay in
+ * the Android Keystore-backed Keychain and the native encrypted store.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -22,32 +17,43 @@ import {
   View,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import {
+  Activity,
+  BatteryCharging,
+  Info,
+  Palette,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Wifi,
+} from 'lucide-react-native';
+import appPackage from '../../package.json';
 import * as auth from '../api/auth';
 import {
   monitoringBridge,
   nativeAvailable,
   type MonitoringConfig,
   type MonitoringStatus,
+  type WidgetConfig,
 } from '../native/MonitoringBridge';
-import { formatAge, parseTimestamp, ageSeconds } from '../domain/format';
+import { syncNativeConfiguration } from '../native/sync';
+import { ageSeconds, formatAge } from '../domain/format';
 import { useNow } from '../hooks/useNow';
 import type { MoreScreenProps } from '../navigation';
 import { Chip } from '../components/Chip';
-import { EmptyState } from '../components/EmptyState';
 import { Screen } from '../components/Screen';
 import { SectionHeader } from '../components/SectionHeader';
+import { SegmentedControl } from '../components/SegmentedControl';
 import { Tag } from '../components/Tag';
-import {
-  connectGateway,
-  disconnectGateway,
-  useSession,
-} from '../state/session';
+import { connectGateway, disconnectGateway, useSession } from '../state/session';
 import {
   POLL_INTERVAL_OPTIONS,
   useSettings,
+  type PollIntervalSeconds,
 } from '../state/settings';
 import {
   glassCard,
+  iconSize,
   layout,
   palette,
   radius,
@@ -55,7 +61,7 @@ import {
   type,
 } from '../theme/tokens';
 
-const WORKMANAGER_CADENCE_SECONDS = 900; // Android 15-minute minimum.
+const WORKMANAGER_CADENCE_SECONDS = 900;
 
 export function SettingsScreen(): React.JSX.Element {
   const navigation = useNavigation<MoreScreenProps<'Settings'>['navigation']>();
@@ -79,20 +85,40 @@ export function SettingsScreen(): React.JSX.Element {
   const [formMessage, setFormMessage] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const [serviceStatus, setServiceStatus] = useState<MonitoringStatus | null>(null);
+  const [serviceStatus, setServiceStatus] =
+    useState<MonitoringStatus | null>(null);
   const [serviceBusy, setServiceBusy] = useState(false);
   const [serviceError, setServiceError] = useState<string | null>(null);
   const [backgroundBusy, setBackgroundBusy] = useState(false);
+  const [widgetConfig, setWidgetConfig] = useState<WidgetConfig | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
-  // Prefill from the stored credential (Keychain — read only, never shown
-  // back in plain text beyond what the user already knows).
+  const refreshWidgetConfig = useCallback(async () => {
+    if (!nativeAvailable) {
+      setWidgetConfig(null);
+      return;
+    }
+    try {
+      const config = await monitoringBridge.getWidgetConfiguration();
+      setWidgetConfig(config);
+      if (typeof config.backgroundModeEnabled === 'boolean') {
+        setBackgroundMode(config.backgroundModeEnabled);
+      }
+    } catch {
+      // Keep the last known config; the sync card stays honest.
+    }
+  }, [setBackgroundMode]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
         const stored = await auth.loadStoredSession();
         if (!cancelled && stored) {
-          setFormUrl((current) => (current.length === 0 ? stored.gatewayUrl : current));
+          setFormUrl((current) =>
+            current.length === 0 ? stored.gatewayUrl : current,
+          );
           setFormClientId((current) =>
             current.length === 0 ? stored.clientId : current,
           );
@@ -106,8 +132,6 @@ export function SettingsScreen(): React.JSX.Element {
     };
   }, []);
 
-  // Live native status poll (consistency rule: the RN Settings screen reads
-  // getMonitoringStatus() — it never assumes the service is running).
   useEffect(() => {
     if (!nativeAvailable) {
       return;
@@ -130,12 +154,16 @@ export function SettingsScreen(): React.JSX.Element {
         });
     };
     tick();
-    const id = setInterval(tick, 5000);
+    void refreshWidgetConfig();
+    const id = setInterval(() => {
+      tick();
+      void refreshWidgetConfig();
+    }, 5000);
     return () => {
       cancelled = true;
       clearInterval(id);
     };
-  }, []);
+  }, [refreshWidgetConfig]);
 
   const runSaveAndTest = useCallback(async () => {
     setTesting(true);
@@ -149,6 +177,7 @@ export function SettingsScreen(): React.JSX.Element {
       });
       setFormMessage('Connected — the gateway accepted this credential.');
       setFormClientSecret('');
+      await refreshWidgetConfig();
     } catch (error) {
       setFormError(
         error instanceof Error
@@ -158,7 +187,7 @@ export function SettingsScreen(): React.JSX.Element {
     } finally {
       setTesting(false);
     }
-  }, [formUrl, formClientId, formClientSecret]);
+  }, [formUrl, formClientId, formClientSecret, refreshWidgetConfig]);
 
   const runDisconnect = useCallback(async () => {
     await disconnectGateway();
@@ -166,34 +195,37 @@ export function SettingsScreen(): React.JSX.Element {
     setFormError(null);
     setFormClientId('');
     setFormClientSecret('');
-  }, []);
+    setBackgroundMode(false);
+    setServiceEnabledIntent(false);
+    await refreshWidgetConfig();
+  }, [
+    refreshWidgetConfig,
+    setBackgroundMode,
+    setServiceEnabledIntent,
+  ]);
 
-  const requestNotificationPermission = useCallback(async (): Promise<boolean> => {
-    if (Platform.OS !== 'android') {
-      return true;
-    }
-    try {
-      const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-        {
-          title: 'Homelab Monitor notifications',
-          message:
-            'Allows the monitoring service to show its persistent status notification while it runs.',
-          buttonPositive: 'Allow',
-          buttonNegative: 'Not now',
-        },
-      );
-      return granted === PermissionsAndroid.RESULTS.GRANTED;
-    } catch {
-      return false;
-    }
-  }, []);
+  const requestNotificationPermission =
+    useCallback(async (): Promise<boolean> => {
+      if (Platform.OS !== 'android') {
+        return true;
+      }
+      try {
+        const granted = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+          {
+            title: 'Homelab Monitor notifications',
+            message:
+              'Allows the monitoring service to show its persistent status notification while it runs.',
+            buttonPositive: 'Allow',
+            buttonNegative: 'Not now',
+          },
+        );
+        return granted === PermissionsAndroid.RESULTS.GRANTED;
+      } catch {
+        return false;
+      }
+    }, []);
 
-  /**
-   * Build the MonitoringConfig for the bridge. Prefers live form values,
-   * but after an app relaunch the secret exists ONLY in the Keychain — so
-   * fall back to the stored session rather than sending empty credentials.
-   */
   const buildMonitoringConfig = useCallback(async (): Promise<MonitoringConfig | null> => {
     let url = formUrl.trim() || (gatewayUrl ?? '');
     let clientId = formClientId.trim();
@@ -207,7 +239,7 @@ export function SettingsScreen(): React.JSX.Element {
           clientSecret = clientSecret || stored.clientSecret;
         }
       } catch {
-        // Keychain read failure falls through to the validation below.
+        // Fall through to validation.
       }
     }
     if (!url || !clientId || !clientSecret) {
@@ -242,13 +274,17 @@ export function SettingsScreen(): React.JSX.Element {
       const permissionGranted = await requestNotificationPermission();
       await monitoringBridge.startMonitoring(config);
       setServiceEnabledIntent(true);
+      setBackgroundMode(true);
       if (!permissionGranted) {
         setServiceError(
           'Notifications permission was denied — the service runs, but Android may hide its status notification.',
         );
       }
+      await refreshWidgetConfig();
     } catch (error) {
-      setServiceError(error instanceof Error ? error.message : 'Could not start the service.');
+      setServiceError(
+        error instanceof Error ? error.message : 'Could not start the service.',
+      );
       setServiceEnabledIntent(false);
     } finally {
       setServiceBusy(false);
@@ -257,7 +293,9 @@ export function SettingsScreen(): React.JSX.Element {
     buildMonitoringConfig,
     connected,
     requestNotificationPermission,
+    setBackgroundMode,
     setServiceEnabledIntent,
+    refreshWidgetConfig,
   ]);
 
   const stopService = useCallback(async () => {
@@ -269,12 +307,20 @@ export function SettingsScreen(): React.JSX.Element {
     try {
       await monitoringBridge.stopMonitoring();
       setServiceEnabledIntent(false);
+      setBackgroundMode(false);
+      await refreshWidgetConfig();
     } catch (error) {
-      setServiceError(error instanceof Error ? error.message : 'Could not stop the service.');
+      setServiceError(
+        error instanceof Error ? error.message : 'Could not stop the service.',
+      );
     } finally {
       setServiceBusy(false);
     }
-  }, [setServiceEnabledIntent]);
+  }, [
+    refreshWidgetConfig,
+    setBackgroundMode,
+    setServiceEnabledIntent,
+  ]);
 
   const toggleService = useCallback(
     (enabled: boolean) => {
@@ -289,7 +335,6 @@ export function SettingsScreen(): React.JSX.Element {
 
   const toggleBackgroundMode = useCallback(
     (enabled: boolean) => {
-      setBackgroundMode(enabled);
       if (!nativeAvailable) {
         return;
       }
@@ -297,22 +342,8 @@ export function SettingsScreen(): React.JSX.Element {
       setServiceError(null);
       void (async () => {
         try {
-          const config = await buildMonitoringConfig();
-          if (!config) {
-            setServiceError(
-              'The stored client credential is incomplete — re-enter it with Save & Test.',
-            );
-            return;
-          }
-          // Hand the (possibly updated) config to native: a running service
-          // hot-reconfigures; otherwise this is the same explicit user
-          // action the bridge contract exposes for scheduling the fallback.
-          if (serviceStatus?.running) {
-            await monitoringBridge.updateGatewayConfiguration(config);
-          } else {
-            await monitoringBridge.startMonitoring(config);
-            setServiceEnabledIntent(true);
-          }
+          await monitoringBridge.setBackgroundMode(enabled);
+          setBackgroundMode(enabled);
         } catch (error) {
           setServiceError(
             error instanceof Error
@@ -324,24 +355,60 @@ export function SettingsScreen(): React.JSX.Element {
         }
       })();
     },
-    [
-      buildMonitoringConfig,
-      serviceStatus?.running,
-      setBackgroundMode,
-      setServiceEnabledIntent,
-    ],
+    [setBackgroundMode],
   );
+
+  const runSyncWidget = useCallback(async () => {
+    if (!nativeAvailable) {
+      return;
+    }
+    setSyncBusy(true);
+    setSyncMessage(null);
+    try {
+      const stored = await auth.loadStoredSession();
+      if (!stored) {
+        setSyncMessage('Connect to the gateway first.');
+        return;
+      }
+      const result = await syncNativeConfiguration(stored, { force: true });
+      if (!result.updated) {
+        setSyncMessage(result.reason ?? 'Native configuration was not updated.');
+        return;
+      }
+      await monitoringBridge.refreshWidget();
+      await refreshWidgetConfig();
+      setSyncMessage(
+        'Widget sync requested. The native worker will refresh within a few seconds.',
+      );
+    } catch (error) {
+      setSyncMessage(
+        error instanceof Error ? error.message : 'Widget sync failed.',
+      );
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [refreshWidgetConfig]);
+
+  const nativeUrlMismatch =
+    nativeAvailable &&
+    connected &&
+    gatewayUrl !== null &&
+    typeof widgetConfig?.gatewayUrl === 'string' &&
+    widgetConfig.gatewayUrl.trim().replace(/\/+$/, '') !==
+      gatewayUrl.trim().replace(/\/+$/, '');
 
   return (
     <Screen
       title="Settings"
+      eyebrow="PREFERENCES"
+      subtitle="Connection, native monitoring and widget behaviour"
       onBack={() => {
         navigation.goBack();
       }}
     >
-      {/* ------------------------------------------------ Connection */}
       <SectionHeader
-        title="Gateway connection"
+        title="Gateway"
+        icon={Wifi}
         right={
           <Tag
             label={connected ? 'connected' : 'not connected'}
@@ -350,44 +417,47 @@ export function SettingsScreen(): React.JSX.Element {
         }
       />
       <View style={[glassCard, styles.card]} testID="settings-connection">
-        <Text style={styles.fieldLabel}>Gateway URL</Text>
-        <TextInput
-          accessibilityLabel="Gateway URL"
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-          placeholder="https://home-server.tailnet.ts.net"
-          placeholderTextColor={palette.text.secondary}
-          value={formUrl}
-          onChangeText={setFormUrl}
-          style={styles.input}
-          testID="settings-gateway-url"
-        />
-        <Text style={styles.fieldLabel}>Client ID</Text>
-        <TextInput
-          accessibilityLabel="Client ID"
-          autoCapitalize="none"
-          autoCorrect={false}
-          placeholder="pixel-tablet"
-          placeholderTextColor={palette.text.secondary}
-          value={formClientId}
-          onChangeText={setFormClientId}
-          style={styles.input}
-          testID="settings-client-id"
-        />
-        <Text style={styles.fieldLabel}>Client secret</Text>
-        <TextInput
-          accessibilityLabel="Client secret"
-          autoCapitalize="none"
-          autoCorrect={false}
-          secureTextEntry
-          placeholder="stored once, kept only in the Keychain"
-          placeholderTextColor={palette.text.secondary}
-          value={formClientSecret}
-          onChangeText={setFormClientSecret}
-          style={styles.input}
-          testID="settings-client-secret"
-        />
+        <Field label="Gateway URL">
+          <TextInput
+            accessibilityLabel="Gateway URL"
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            placeholder="https://server.tailnet.ts.net:8445"
+            placeholderTextColor={palette.text.muted}
+            value={formUrl}
+            onChangeText={setFormUrl}
+            style={styles.input}
+            testID="settings-gateway-url"
+          />
+        </Field>
+        <Field label="Client ID">
+          <TextInput
+            accessibilityLabel="Client ID"
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="client-…"
+            placeholderTextColor={palette.text.muted}
+            value={formClientId}
+            onChangeText={setFormClientId}
+            style={styles.input}
+            testID="settings-client-id"
+          />
+        </Field>
+        <Field label="Client secret">
+          <TextInput
+            accessibilityLabel="Client secret"
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            placeholder="stored only in the Keystore-backed Keychain"
+            placeholderTextColor={palette.text.muted}
+            value={formClientSecret}
+            onChangeText={setFormClientSecret}
+            style={styles.input}
+            testID="settings-client-secret"
+          />
+        </Field>
         <View style={styles.buttonRow}>
           <TouchableOpacity
             accessibilityRole="button"
@@ -396,9 +466,14 @@ export function SettingsScreen(): React.JSX.Element {
             onPress={() => {
               void runSaveAndTest();
             }}
-            style={[styles.primaryButton, testing ? styles.buttonDisabled : null]}
+            style={[styles.primaryButton, testing ? styles.disabled : null]}
             testID="settings-save-test"
           >
+            <ShieldCheck
+              size={iconSize.sm}
+              color={palette.bg.base}
+              strokeWidth={2}
+            />
             <Text style={styles.primaryButtonLabel}>
               {testing ? 'Testing…' : 'Save & Test'}
             </Text>
@@ -413,7 +488,7 @@ export function SettingsScreen(): React.JSX.Element {
               style={styles.secondaryButton}
               testID="settings-disconnect"
             >
-              <Text style={styles.secondaryButtonLabel}>Disconnect</Text>
+              <Text style={styles.dangerLabel}>Disconnect</Text>
             </TouchableOpacity>
           ) : null}
         </View>
@@ -431,43 +506,32 @@ export function SettingsScreen(): React.JSX.Element {
           <Text style={styles.errorText}>{sessionError}</Text>
         ) : null}
         <Text style={styles.noteText}>
-          Save &amp; Test exchanges the credential against the real gateway
-          (POST /api/v1/auth/token). The secret is stored ONLY in the Android
-          Keystore-backed Keychain; the token pair rotates on every refresh.
+          Save &amp; Test exchanges the credential against the real gateway. The
+          secret is stored only in the Android Keystore-backed Keychain; access
+          and refresh tokens rotate automatically.
         </Text>
       </View>
 
-      {/* ---------------------------------------- Monitoring service */}
-      <SectionHeader title="Monitoring service" />
+      <SectionHeader title="Monitoring service" icon={Activity} />
       <View style={[glassCard, styles.card]} testID="settings-service">
-        <View style={styles.toggleRow}>
-          <Text style={styles.toggleLabel}>Foreground service</Text>
-          <Switch
-            accessibilityLabel="Monitoring service"
-            disabled={!nativeAvailable || serviceBusy}
-            value={
-              nativeAvailable
-                ? serviceEnabledIntent || (serviceStatus?.running ?? false)
-                : false
-            }
-            onValueChange={toggleService}
-            trackColor={{ true: palette.accent.primary, false: palette.bg.elevated }}
-            thumbColor={palette.text.primary}
-            testID="settings-service-toggle"
-          />
-        </View>
+        <ToggleRow
+          label="Foreground service"
+          description="WebSocket live updates with a persistent notification. Android 15 limits dataSync services to roughly 6 hours per day; the service schedules WorkManager before stopping."
+          value={
+            nativeAvailable
+              ? serviceEnabledIntent || (serviceStatus?.running ?? false)
+              : false
+          }
+          disabled={!nativeAvailable || serviceBusy}
+          onValueChange={toggleService}
+          testID="settings-service-toggle"
+        />
         {!nativeAvailable ? (
-          <View style={styles.notice} testID="settings-native-unavailable">
-            <Text style={styles.noticeText}>
-              The native monitoring module is not available in this build.
-              Install the release APK that bundles the service to enable it.
-              Everything else in the app keeps working via REST polling.
-            </Text>
-          </View>
+          <Notice text="The native monitoring module is not available in this JS-only build. REST screens keep working; the widget/service require the native APK." />
         ) : (
           <>
             {serviceStatus ? (
-              <View style={styles.statusChipRow}>
+              <View style={styles.chipRow}>
                 <Tag
                   label={serviceStatus.serviceState}
                   severity={
@@ -488,7 +552,9 @@ export function SettingsScreen(): React.JSX.Element {
                         )
                   }
                   tone={
-                    serviceStatus.lastUpdateEpochMs === null ? 'neutral' : 'accent'
+                    serviceStatus.lastUpdateEpochMs === null
+                      ? 'neutral'
+                      : 'accent'
                   }
                 />
               </View>
@@ -496,92 +562,225 @@ export function SettingsScreen(): React.JSX.Element {
             {serviceError ? (
               <Text style={styles.errorText}>{serviceError}</Text>
             ) : null}
-            <Text style={styles.noteText}>
-              The service connects over WebSocket with a one-time ticket and
-              falls back to REST polling. Android 15 limits dataSync
-              foreground services to roughly 6 hours per day: when the budget
-              is spent the system stops the service. It detects the timeout
-              and schedules the WorkManager fallback BEFORE stopping, so the
-              widget switches to 15-minute periodic refresh instead of
-              showing fake-live data. Manufacturer battery managers may also
-              stop background services — the status above always shows the
-              truth.
-            </Text>
           </>
         )}
       </View>
 
-      {/* --------------------------------------- Background mode */}
-      <SectionHeader title="Background mode" />
-      <View style={[glassCard, styles.card]} testID="settings-background">
-        <View style={styles.toggleRow}>
-          <Text style={styles.toggleLabel}>WorkManager periodic refresh</Text>
-          <Switch
-            accessibilityLabel="Background mode"
-            disabled={!nativeAvailable || backgroundBusy}
-            value={backgroundMode}
-            onValueChange={toggleBackgroundMode}
-            trackColor={{ true: palette.accent.primary, false: palette.bg.elevated }}
-            thumbColor={palette.text.primary}
-            testID="settings-background-toggle"
+      <SectionHeader title="Widget refresh" icon={RefreshCw} />
+      <View style={[glassCard, styles.card]} testID="settings-widget-sync">
+        <View style={styles.widgetRows}>
+          <KeyValue label="Native URL" value={widgetConfig?.gatewayUrl ?? 'not configured'} />
+          <KeyValue
+            label="Credentials"
+            value={widgetConfig?.credentialsConfigured ? 'configured' : 'missing'}
+          />
+          <KeyValue
+            label="Background worker"
+            value={widgetConfig?.backgroundModeEnabled ? 'enabled' : 'disabled'}
           />
         </View>
-        <Text style={styles.noteText}>
-          Schedules a 15-minute periodic WorkManager job (the Android
-          minimum) that refreshes the widget via REST even when the
-          foreground service is stopped. It is network-constrained and
-          re-schedules itself after reboot when enabled.
-        </Text>
-        {!nativeAvailable ? (
-          <View style={styles.notice}>
-            <Text style={styles.noticeText}>
-              Unavailable in this build — requires the native module.
-            </Text>
-          </View>
+        {nativeUrlMismatch ? (
+          <Notice
+            tone="warning"
+            text="The native service/widget is using a different gateway URL than this session. Tap “Sync widget now” to repair it."
+          />
         ) : null}
-      </View>
-
-      {/* ------------------------------------------ Poll interval */}
-      <SectionHeader title="In-app polling" />
-      <View style={[glassCard, styles.card]} testID="settings-polling">
-        <Text style={styles.noteText}>
-          How often the app itself polls the gateway over REST (ADR-012: the
-          app polls; the native service owns the WebSocket). Live screens
-          recompute freshness from receipt time, so slower polling shows
-          honest "delayed" labels rather than fake-live data.
-        </Text>
-        <View style={styles.optionRow} testID="settings-poll-options">
-          {POLL_INTERVAL_OPTIONS.map((option) => (
-            <TouchableOpacity
-              key={option}
-              accessibilityRole="button"
-              accessibilityLabel={`Poll every ${option} seconds`}
-              onPress={() => {
-                setPollInterval(option);
-              }}
-              style={[
-                styles.optionChip,
-                pollIntervalSeconds === option ? styles.optionChipActive : null,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.optionLabel,
-                  pollIntervalSeconds === option ? styles.optionLabelActive : null,
-                ]}
-              >
-                {option}s
-              </Text>
-            </TouchableOpacity>
-          ))}
+        <View style={styles.buttonRow}>
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel="Sync widget now"
+            disabled={!nativeAvailable || syncBusy || !connected}
+            onPress={() => {
+              void runSyncWidget();
+            }}
+            style={[
+              styles.primaryButton,
+              !nativeAvailable || syncBusy || !connected ? styles.disabled : null,
+            ]}
+            testID="settings-sync-widget"
+          >
+            <RefreshCw
+              size={iconSize.sm}
+              color={palette.bg.base}
+              strokeWidth={2}
+            />
+            <Text style={styles.primaryButtonLabel}>
+              {syncBusy ? 'Syncing…' : 'Sync widget now'}
+            </Text>
+          </TouchableOpacity>
         </View>
+        {syncMessage ? (
+          <Text style={styles.noteText}>{syncMessage}</Text>
+        ) : null}
+        <Text style={styles.noteText}>
+          The React Native dashboard pushes each validated overview to the
+          widget, and the native service/worker do the same in the background.
+          Manual refresh uses the WorkManager one-shot path.
+        </Text>
       </View>
 
-      <Text style={styles.footerNote}>
-        Theme is dark-only by design. Diagnostics (gateway reachability, auth,
-        native service, agent versions) live in More → Diagnostics.
-      </Text>
+      <SectionHeader title="Background mode" icon={BatteryCharging} />
+      <View style={[glassCard, styles.card]} testID="settings-background">
+        <ToggleRow
+          label="WorkManager periodic refresh"
+          description="15-minute system minimum, network-constrained, re-scheduled after reboot when enabled. It keeps the widget fresh when the foreground service is stopped."
+          value={backgroundMode}
+          disabled={!nativeAvailable || backgroundBusy || !connected}
+          onValueChange={toggleBackgroundMode}
+          testID="settings-background-toggle"
+        />
+      </View>
+
+      <SectionHeader title="In-app polling" icon={Smartphone} />
+      <View style={[glassCard, styles.card]} testID="settings-polling">
+        <SegmentedControl<PollIntervalSeconds>
+          options={POLL_INTERVAL_OPTIONS.map((option) => ({
+            value: option,
+            label: `${option}s`,
+          }))}
+          value={pollIntervalSeconds}
+          onChange={setPollInterval}
+          label="In-app polling interval"
+          testID="settings-poll-options"
+        />
+        <Text style={styles.noteText}>
+          Polling drives the dashboard's REST freshness. The native service
+          owns the WebSocket; the widget recomputes freshness from receipt time
+          so slower polling shows an honest “delayed” label, never fake-live.
+        </Text>
+      </View>
+
+      <SectionHeader title="Appearance" icon={Palette} />
+      <View style={[glassCard, styles.card]} testID="settings-appearance">
+        <View style={styles.aboutRow}>
+          <Text style={styles.aboutLabel}>App theme</Text>
+          <Tag label="dark console" severity="healthy" />
+        </View>
+        <Text style={styles.noteText}>
+          Homelab Monitor is dark-first by design. The home-screen widget
+          follows the launcher's light/dark mode and keeps opaque surfaces for
+          legibility on any wallpaper.
+        </Text>
+      </View>
+
+      <SectionHeader title="About" icon={Info} />
+      <View style={[glassCard, styles.card]} testID="settings-about">
+        <KeyValue label="App version" value={appPackage.version} />
+        <KeyValue
+          label="Native module"
+          value={nativeAvailable ? 'available' : 'not in this build'}
+        />
+        <KeyValue
+          label="Widget interval"
+          value={
+            widgetConfig?.pollIntervalSeconds === undefined
+              ? '—'
+              : `${widgetConfig.pollIntervalSeconds}s`
+          }
+        />
+        <Text style={styles.noteText}>
+          Diagnostics for gateway reachability, authentication, native service
+          and agent versions live in More → Diagnostics. Credentials and tokens
+          are never displayed.
+        </Text>
+      </View>
     </Screen>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Small presentational helpers (all accessible, all design-token based)
+// ---------------------------------------------------------------------------
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      {children}
+    </View>
+  );
+}
+
+function ToggleRow({
+  label,
+  description,
+  value,
+  disabled,
+  onValueChange,
+  testID,
+}: {
+  label: string;
+  description: string;
+  value: boolean;
+  disabled: boolean;
+  onValueChange: (value: boolean) => void;
+  testID?: string;
+}): React.JSX.Element {
+  return (
+    <View style={styles.toggleBlock}>
+      <View style={styles.toggleRow}>
+        <Text style={styles.toggleLabel}>{label}</Text>
+        <Switch
+          accessibilityLabel={label}
+          disabled={disabled}
+          value={value}
+          onValueChange={onValueChange}
+          trackColor={{ true: palette.accent.primary, false: palette.bg.elevated }}
+          thumbColor={palette.text.primary}
+          testID={testID}
+        />
+      </View>
+      <Text style={styles.noteText}>{description}</Text>
+    </View>
+  );
+}
+
+function Notice({
+  text,
+  tone = 'neutral',
+}: {
+  text: string;
+  tone?: 'neutral' | 'warning';
+}): React.JSX.Element {
+  return (
+    <View
+      style={[
+        styles.notice,
+        tone === 'warning' ? styles.noticeWarning : null,
+      ]}
+    >
+      <Text
+        style={[
+          styles.noticeText,
+          tone === 'warning' ? styles.noticeWarningText : null,
+        ]}
+      >
+        {text}
+      </Text>
+    </View>
+  );
+}
+
+function KeyValue({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}): React.JSX.Element {
+  return (
+    <View style={styles.aboutRow}>
+      <Text style={styles.aboutLabel}>{label}</Text>
+      <Text style={styles.aboutValue} numberOfLines={1}>
+        {value}
+      </Text>
+    </View>
   );
 }
 
@@ -590,8 +789,11 @@ const styles = StyleSheet.create({
     padding: layout.cardPadding,
     gap: spacing.md,
   },
+  field: {
+    gap: spacing.xs,
+  },
   fieldLabel: {
-    ...type.cardTitle,
+    ...type.microLabel,
   },
   input: {
     ...type.body,
@@ -600,28 +802,27 @@ const styles = StyleSheet.create({
     borderColor: palette.border.subtle,
     borderRadius: radius.button,
     color: palette.text.primary,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.md,
     minHeight: layout.touchTarget,
   },
   buttonRow: {
     flexDirection: 'row',
-    gap: spacing.md,
+    flexWrap: 'wrap',
+    gap: spacing.sm,
   },
   primaryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
     backgroundColor: palette.accent.primary,
     borderRadius: radius.button,
     minHeight: layout.touchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.xl,
-  },
-  buttonDisabled: {
-    opacity: 0.6,
+    paddingHorizontal: spacing.lg,
   },
   primaryButtonLabel: {
-    ...type.body,
+    ...type.bodyStrong,
     color: palette.bg.base,
-    fontWeight: '600',
   },
   secondaryButton: {
     backgroundColor: palette.bg.elevated,
@@ -633,10 +834,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: spacing.lg,
   },
-  secondaryButtonLabel: {
-    ...type.body,
+  dangerLabel: {
+    ...type.bodyStrong,
     color: palette.status.critical,
-    fontWeight: '600',
+  },
+  disabled: {
+    opacity: 0.5,
   },
   successText: {
     ...type.caption,
@@ -648,18 +851,10 @@ const styles = StyleSheet.create({
   },
   noteText: {
     ...type.caption,
-    lineHeight: 17,
+    lineHeight: 18,
   },
-  notice: {
-    backgroundColor: palette.bg.elevated,
-    borderRadius: radius.chip,
-    padding: spacing.md,
-    borderWidth: 1,
-    borderColor: palette.border.subtle,
-  },
-  noticeText: {
-    ...type.caption,
-    lineHeight: 17,
+  toggleBlock: {
+    gap: spacing.xs,
   },
   toggleRow: {
     flexDirection: 'row',
@@ -669,44 +864,50 @@ const styles = StyleSheet.create({
     minHeight: layout.touchTarget,
   },
   toggleLabel: {
-    ...type.body,
+    ...type.bodyStrong,
     flex: 1,
   },
-  statusChipRow: {
+  chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: spacing.sm,
   },
-  optionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  widgetRows: {
     gap: spacing.sm,
   },
-  optionChip: {
+  aboutRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    minHeight: 24,
+  },
+  aboutLabel: {
+    ...type.caption,
+    color: palette.text.secondary,
+  },
+  aboutValue: {
+    ...type.bodyStrong,
+    fontSize: 13,
+    flex: 1,
+    textAlign: 'right',
+  },
+  notice: {
     backgroundColor: palette.bg.elevated,
-    borderRadius: radius.button,
+    borderRadius: radius.chip,
+    padding: spacing.md,
     borderWidth: 1,
     borderColor: palette.border.subtle,
-    minHeight: layout.touchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
   },
-  optionChipActive: {
-    borderColor: palette.accent.primary,
+  noticeWarning: {
+    borderColor: `${palette.status.warning}66`,
+    backgroundColor: 'rgba(251,191,36,0.08)',
   },
-  optionLabel: {
-    ...type.body,
-    color: palette.text.secondary,
-    fontWeight: '600',
-    fontSize: 14,
-  },
-  optionLabelActive: {
-    color: palette.accent.primary,
-  },
-  footerNote: {
+  noticeText: {
     ...type.caption,
-    textAlign: 'center',
-    paddingTop: spacing.sm,
+    lineHeight: 18,
+  },
+  noticeWarningText: {
+    color: palette.status.warning,
   },
 });

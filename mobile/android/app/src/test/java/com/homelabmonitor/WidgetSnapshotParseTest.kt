@@ -100,6 +100,31 @@ class WidgetSnapshotParseTest {
     }
 
     @Test
+    fun `no snapshot plus unreachable gateway renders gateway state, not empty`() {
+        val model = buildWidgetUiModel(
+            snapshotJson = null,
+            gatewayReachableKey = false,
+            refreshing = false,
+            nowMs = now,
+        )
+        assertEquals(WidgetRenderState.GATEWAY_UNREACHABLE, model.state)
+        assertTrue(model.nodes.isEmpty())
+        assertEquals(false, model.gatewayReachable)
+    }
+
+    @Test
+    fun `no snapshot plus reachable gateway renders the waiting empty state`() {
+        val model = buildWidgetUiModel(
+            snapshotJson = null,
+            gatewayReachableKey = null,
+            refreshing = false,
+            nowMs = now,
+        )
+        assertEquals(WidgetRenderState.EMPTY, model.state)
+        assertEquals(true, model.gatewayReachable)
+    }
+
+    @Test
     fun `schema version mismatch is rejected`() {
         val json = """{"schema_version":2,"nodes":[]}"""
         assertNull(parseWidgetSnapshot(json))

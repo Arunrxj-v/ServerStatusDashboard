@@ -1,13 +1,26 @@
 /**
- * MachineDetailScreen — full node detail from the latest telemetry snapshot
- * (GET /nodes/{id}). Sections per the design-system contract: CPU (value +
- * per-core grid + load + frequency), Memory (+ swap + cached), Storage
- * (per-mount bars + I/O), Network (per-interface + totals), Sensors, GPU,
- * System info, Docker node info. Null metrics render "n/a" — never zeros.
+ * MachineDetailScreen — full node detail from the latest telemetry snapshot.
+ * Sections: CPU/per-core, memory/swap, storage, network, sensors, GPU,
+ * Ollama, system/agent health and Docker containers. Null metrics render
+ * "n/a"; unsupported hardware is explained, never fabricated.
  */
 
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import type { LucideIcon } from 'lucide-react-native';
+import {
+  Boxes,
+  Clock3,
+  Cpu,
+  Fan,
+  HardDrive,
+  Info,
+  MemoryStick,
+  Monitor,
+  Network,
+  Sparkles,
+  Thermometer,
+} from 'lucide-react-native';
 import { describeApiError } from '../api/client';
 import {
   formatBytes,
@@ -19,6 +32,7 @@ import {
   formatUptime,
   parseTimestamp,
 } from '../domain/format';
+import { uniqueKeys } from '../domain/keys';
 import {
   severityColor,
   severityForPercent,
@@ -26,10 +40,12 @@ import {
 } from '../domain/status';
 import type {
   CpuMetrics,
+  DockerContainer,
   DockerInfo,
   GpuMetrics,
   MemoryMetrics,
   NetworkMetrics,
+  OllamaInfo,
   StorageDeviceMetrics,
   SystemInfo,
   TelemetryPayload,
@@ -48,10 +64,12 @@ import { ProgressBar } from '../components/ProgressBar';
 import { Screen } from '../components/Screen';
 import { SectionHeader } from '../components/SectionHeader';
 import { StatusDot } from '../components/StatusDot';
+import { SummaryTile } from '../components/SummaryTile';
 import { Tag } from '../components/Tag';
 import { useSession } from '../state/session';
 import {
   glassCard,
+  iconSize,
   layout,
   palette,
   spacing,
@@ -115,6 +133,8 @@ export function MachineDetailScreen({
   return (
     <Screen
       title={detail.data?.hostname ?? nodeId}
+      eyebrow="MACHINE"
+      subtitle={nodeId}
       onBack={() => {
         navigation.goBack();
       }}
@@ -140,25 +160,6 @@ export function MachineDetailScreen({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Section scaffolding
-// ---------------------------------------------------------------------------
-
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}): React.JSX.Element {
-  return (
-    <View>
-      <SectionHeader title={title} />
-      <View style={[glassCard, styles.sectionCard]}>{children}</View>
-    </View>
-  );
-}
-
 function SnapshotSections({
   snapshot,
 }: {
@@ -166,6 +167,7 @@ function SnapshotSections({
 }): React.JSX.Element {
   return (
     <>
+      <MachineSummary snapshot={snapshot} />
       {snapshot.cpu ? <CpuSection cpu={snapshot.cpu} /> : null}
       {snapshot.memory ? <MemorySection memory={snapshot.memory} /> : null}
       {snapshot.storage && snapshot.storage.length > 0 ? (
@@ -174,10 +176,80 @@ function SnapshotSections({
       {snapshot.network ? <NetworkSection network={snapshot.network} /> : null}
       <SensorsSection snapshot={snapshot} />
       <GpuSection gpus={snapshot.gpu} />
-      {snapshot.system ? <SystemSection system={snapshot.system} health={snapshot.health} /> : null}
+      <OllamaSection ollama={snapshot.ollama} />
+      {snapshot.system ? (
+        <SystemSection system={snapshot.system} health={snapshot.health} />
+      ) : null}
       <DockerSection docker={snapshot.docker} />
     </>
   );
+}
+
+function Section({
+  title,
+  icon,
+  children,
+}: {
+  title: string;
+  icon: LucideIcon;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <View>
+      <SectionHeader title={title} icon={icon} />
+      <View style={[glassCard, styles.sectionCard]}>{children}</View>
+    </View>
+  );
+}
+
+function MachineSummary({
+  snapshot,
+}: {
+  snapshot: TelemetryPayload;
+}): React.JSX.Element {
+  const cpu = snapshot.cpu?.usage_percent ?? null;
+  const ram = snapshot.memory?.used_percent ?? null;
+  const temp = snapshot.cpu?.temperature_celsius ?? null;
+  return (
+    <View style={styles.summaryRow}>
+      <SummaryTile
+        icon={Cpu}
+        label="CPU"
+        value={formatPercent(cpu)}
+        tone={severityToTone(severityForPercent(cpu))}
+      />
+      <SummaryTile
+        icon={MemoryStick}
+        label="RAM"
+        value={formatPercent(ram)}
+        tone={severityToTone(severityForPercent(ram))}
+      />
+      <SummaryTile
+        icon={Thermometer}
+        label="Temp"
+        value={formatTemp(temp)}
+        tone={temp !== null && temp >= 85 ? 'critical' : 'neutral'}
+      />
+      <SummaryTile
+        icon={Clock3}
+        label="Uptime"
+        value={formatUptime(snapshot.uptime_seconds)}
+        tone="neutral"
+      />
+    </View>
+  );
+}
+
+function severityToTone(
+  severity: ReturnType<typeof severityForPercent>,
+): 'healthy' | 'warning' | 'critical' | 'neutral' {
+  return severity === 'healthy'
+    ? 'healthy'
+    : severity === 'warning'
+      ? 'warning'
+      : severity === 'critical'
+        ? 'critical'
+        : 'neutral';
 }
 
 // ---------------------------------------------------------------------------
@@ -188,13 +260,15 @@ function CpuSection({ cpu }: { cpu: CpuMetrics }): React.JSX.Element {
   const cores = cpu.per_core ?? [];
   const load = cpu.load_average ?? [];
   return (
-    <Section title="CPU">
+    <Section title="CPU" icon={Cpu}>
       <View style={styles.metricRow}>
         <MetricCard
           title="CPU usage"
           value={formatPercent(cpu.usage_percent)}
           unavailable={cpu.usage_percent === null}
           variant="compact"
+          percent={cpu.usage_percent}
+          icon={Cpu}
           testID="cpu-usage-card"
         />
         <MetricCard
@@ -202,6 +276,7 @@ function CpuSection({ cpu }: { cpu: CpuMetrics }): React.JSX.Element {
           value={formatTemp(cpu.temperature_celsius)}
           unavailable={cpu.temperature_celsius === null}
           variant="compact"
+          icon={Thermometer}
         />
       </View>
       <ProgressBar
@@ -215,13 +290,14 @@ function CpuSection({ cpu }: { cpu: CpuMetrics }): React.JSX.Element {
             const severity = severityForPercent(value);
             return (
               <MetricCard
-                key={index}
+                key={`core-${index}`}
                 title={`C${index}`}
                 value={formatPercent(value, 0)}
                 unavailable={value === null}
                 status={severity}
                 statusColor={severityColor(severity)}
                 variant="compact"
+                percent={value}
                 style={styles.coreCell}
                 testID={`cpu-core-${index}`}
               />
@@ -239,7 +315,9 @@ function CpuSection({ cpu }: { cpu: CpuMetrics }): React.JSX.Element {
           cpu.logical_cores === null
             ? null
             : `${cpu.logical_cores} logical${
-                cpu.physical_cores !== null ? ` / ${cpu.physical_cores} physical` : ''
+                cpu.physical_cores !== null
+                  ? ` / ${cpu.physical_cores} physical`
+                  : ''
               }`
         }
       />
@@ -260,7 +338,9 @@ function CpuSection({ cpu }: { cpu: CpuMetrics }): React.JSX.Element {
         value={
           load.length === 0
             ? null
-            : load.map((value) => (value === null ? 'n/a' : value.toFixed(2))).join(' / ')
+            : load
+                .map((value) => (value === null ? 'n/a' : value.toFixed(2)))
+                .join(' / ')
         }
       />
     </Section>
@@ -271,15 +351,21 @@ function CpuSection({ cpu }: { cpu: CpuMetrics }): React.JSX.Element {
 // Memory
 // ---------------------------------------------------------------------------
 
-function MemorySection({ memory }: { memory: MemoryMetrics }): React.JSX.Element {
+function MemorySection({
+  memory,
+}: {
+  memory: MemoryMetrics;
+}): React.JSX.Element {
   return (
-    <Section title="Memory">
+    <Section title="Memory" icon={MemoryStick}>
       <View style={styles.metricRow}>
         <MetricCard
           title="Used"
           value={formatPercent(memory.used_percent)}
           unavailable={memory.used_percent === null}
           variant="compact"
+          percent={memory.used_percent}
+          icon={MemoryStick}
           testID="memory-used-card"
         />
         <MetricCard
@@ -287,12 +373,17 @@ function MemorySection({ memory }: { memory: MemoryMetrics }): React.JSX.Element
           value={formatPercent(memory.swap_percent)}
           unavailable={memory.swap_percent === null}
           variant="compact"
+          percent={memory.swap_percent}
+          icon={HardDrive}
         />
       </View>
       <ProgressBar percent={memory.used_percent} label="Memory usage" />
       <KeyValueRow label="Total" value={formatBytes(memory.total_bytes)} />
       <KeyValueRow label="Used" value={formatBytes(memory.used_bytes)} />
-      <KeyValueRow label="Available" value={formatBytes(memory.available_bytes)} />
+      <KeyValueRow
+        label="Available"
+        value={formatBytes(memory.available_bytes)}
+      />
       <KeyValueRow label="Cached" value={formatBytes(memory.cached_bytes)} />
       <KeyValueRow label="Buffers" value={formatBytes(memory.buffers_bytes)} />
       <KeyValueRow label="Free" value={formatBytes(memory.free_bytes)} />
@@ -324,26 +415,51 @@ function StorageSection({
 }: {
   devices: StorageDeviceMetrics[];
 }): React.JSX.Element {
+  const keys = uniqueKeys(
+    devices,
+    (device) => device.mount_point ?? device.device ?? 'disk',
+  );
   return (
-    <Section title="Storage">
+    <Section title="Storage" icon={HardDrive}>
       {devices.map((device, index) => (
-        <View key={`${device.device ?? device.mount_point ?? index}`} style={styles.deviceBlock}>
+        <View key={keys[index]} style={styles.deviceBlock}>
           <View style={styles.deviceTitleRow}>
-            <Text style={styles.deviceName} numberOfLines={1}>
-              {device.device ?? 'device'}
-            </Text>
-            <Text style={styles.deviceMount} numberOfLines={1}>
-              {device.mount_point ?? 'mount unknown'}
-              {device.filesystem_type ? ` · ${device.filesystem_type}` : ''}
+            <View style={styles.deviceNameWrap}>
+              <Text style={styles.deviceName} numberOfLines={1}>
+                {device.mount_point ?? device.device ?? 'disk'}
+              </Text>
+              <Text style={styles.deviceMount} numberOfLines={1}>
+                {device.device ?? 'device n/a'}
+                {device.filesystem_type
+                  ? ` · ${device.filesystem_type}`
+                  : ''}
+              </Text>
+            </View>
+            <Text
+              style={[
+                styles.devicePercent,
+                { color: severityColor(severityForPercent(device.used_percent)) },
+              ]}
+            >
+              {formatPercent(device.used_percent, 0)}
             </Text>
           </View>
           <ProgressBar
             percent={device.used_percent}
-            label={`${device.mount_point ?? device.device ?? 'disk'} usage`}
+            label={`${device.mount_point ?? 'disk'} usage`}
           />
-          <KeyValueRow label="Used" value={formatBytes(device.used_bytes)} />
-          <KeyValueRow label="Free" value={formatBytes(device.free_bytes)} />
-          <KeyValueRow label="Total" value={formatBytes(device.total_bytes)} />
+          <View style={styles.factGrid}>
+            <KeyValueRow label="Used" value={formatBytes(device.used_bytes)} />
+            <KeyValueRow label="Free" value={formatBytes(device.free_bytes)} />
+            <KeyValueRow
+              label="Total"
+              value={formatBytes(device.total_bytes)}
+            />
+            <KeyValueRow
+              label="I/O"
+              value={formatPercent(device.io_utilization_percent, 0)}
+            />
+          </View>
           <KeyValueRow
             label="Read / write"
             value={
@@ -355,10 +471,6 @@ function StorageSection({
                   )}`
             }
           />
-          <KeyValueRow
-            label="I/O utilization"
-            value={formatPercent(device.io_utilization_percent, 0)}
-          />
         </View>
       ))}
     </Section>
@@ -369,22 +481,30 @@ function StorageSection({
 // Network
 // ---------------------------------------------------------------------------
 
-function NetworkSection({ network }: { network: NetworkMetrics }): React.JSX.Element {
-  const interfaces = (network.interfaces ?? []).filter((iface) => !iface.is_loopback);
+function NetworkSection({
+  network,
+}: {
+  network: NetworkMetrics;
+}): React.JSX.Element {
+  const interfaces = (network.interfaces ?? []).filter(
+    (iface) => !iface.is_loopback,
+  );
   return (
-    <Section title="Network">
+    <Section title="Network" icon={Network}>
       <View style={styles.metricRow}>
         <MetricCard
-          title="RX total"
+          title="Download"
           value={formatRate(network.rx_bytes_per_second)}
           unavailable={network.rx_bytes_per_second === null}
           variant="compact"
+          icon={Network}
         />
         <MetricCard
-          title="TX total"
+          title="Upload"
           value={formatRate(network.tx_bytes_per_second)}
           unavailable={network.tx_bytes_per_second === null}
           variant="compact"
+          icon={Network}
         />
       </View>
       {interfaces.length === 0 ? (
@@ -400,10 +520,24 @@ function NetworkSection({ network }: { network: NetworkMetrics }): React.JSX.Ele
               </Text>
               <View style={styles.badgesRow}>
                 <Tag
-                  label={iface.status_up === null ? 'state n/a' : iface.status_up ? 'up' : 'down'}
-                  severity={iface.status_up === null ? 'unknown' : iface.status_up ? 'healthy' : 'critical'}
+                  label={
+                    iface.status_up === null
+                      ? 'state n/a'
+                      : iface.status_up
+                        ? 'up'
+                        : 'down'
+                  }
+                  severity={
+                    iface.status_up === null
+                      ? 'unknown'
+                      : iface.status_up
+                        ? 'healthy'
+                        : 'critical'
+                  }
                 />
-                {iface.is_tailscale ? <Chip label="Tailscale" tone="accent" /> : null}
+                {iface.is_tailscale ? (
+                  <Chip label="Tailscale" tone="accent" />
+                ) : null}
               </View>
             </View>
             <KeyValueRow label="RX" value={formatRate(iface.rx_bytes_per_second)} />
@@ -412,15 +546,23 @@ function NetworkSection({ network }: { network: NetworkMetrics }): React.JSX.Ele
             (iface.drops_rx ?? 0) + (iface.drops_tx ?? 0) > 0 ? (
               <KeyValueRow
                 label="Errors / drops"
-                value={`${iface.errors_rx ?? 0}/${iface.errors_tx ?? 0} · ${iface.drops_rx ?? 0}/${iface.drops_tx ?? 0}`}
+                value={`${iface.errors_rx ?? 0}/${iface.errors_tx ?? 0} · ${
+                  iface.drops_rx ?? 0
+                }/${iface.drops_tx ?? 0}`}
                 warn
               />
             ) : null}
           </View>
         ))
       )}
-      <KeyValueRow label="RX transferred" value={formatBytes(network.rx_bytes_total)} />
-      <KeyValueRow label="TX transferred" value={formatBytes(network.tx_bytes_total)} />
+      <KeyValueRow
+        label="RX transferred"
+        value={formatBytes(network.rx_bytes_total)}
+      />
+      <KeyValueRow
+        label="TX transferred"
+        value={formatBytes(network.tx_bytes_total)}
+      />
     </Section>
   );
 }
@@ -437,27 +579,30 @@ function SensorsSection({
   const temperatures = snapshot.temperatures ?? [];
   const fans = snapshot.fans ?? [];
   return (
-    <Section title="Sensors">
+    <Section title="Sensors" icon={Thermometer}>
       {temperatures.length === 0 && fans.length === 0 ? (
         <Text style={styles.unavailableNote}>
-          No temperature or fan sensors reported (permissions or hardware may
+          No temperature or fan sensors reported (hardware or permissions may
           not expose them).
         </Text>
       ) : (
         <>
           {temperatures.map((reading, index) => (
             <KeyValueRow
-              key={`${reading.label ?? 'temp'}-${index}`}
+              key={`temp-${index}`}
               label={reading.label ?? 'temperature'}
               value={formatTemp(reading.celsius)}
             />
           ))}
           {fans.map((fan, index) => (
-            <KeyValueRow
-              key={`${fan.label ?? 'fan'}-${index}`}
-              label={fan.label ?? 'fan'}
-              value={formatRpm(fan.rpm)}
-            />
+            <View key={`fan-${index}`} style={styles.fanRow}>
+              <Fan
+                size={iconSize.sm}
+                color={palette.text.muted}
+                strokeWidth={1.8}
+              />
+              <KeyValueRow label={fan.label ?? 'fan'} value={formatRpm(fan.rpm)} />
+            </View>
           ))}
         </>
       )}
@@ -469,12 +614,19 @@ function SensorsSection({
 // GPU
 // ---------------------------------------------------------------------------
 
-function GpuSection({ gpus }: { gpus: GpuMetrics[] | null }): React.JSX.Element {
+function GpuSection({
+  gpus,
+}: {
+  gpus: GpuMetrics[] | null;
+}): React.JSX.Element {
   const list = gpus ?? [];
   return (
-    <Section title="GPU">
+    <Section title="GPU" icon={Monitor}>
       {list.length === 0 ? (
-        <Text style={styles.unavailableNote}>No GPU exposed by this node.</Text>
+        <Text style={styles.unavailableNote}>
+          No GPU exposed by this node (integrated GPUs often do not expose
+          utilization on Linux).
+        </Text>
       ) : (
         list.map((gpu, index) => (
           <View key={`${gpu.model ?? 'gpu'}-${index}`} style={styles.deviceBlock}>
@@ -487,7 +639,10 @@ function GpuSection({ gpus }: { gpus: GpuMetrics[] | null }): React.JSX.Element 
               value={formatPercent(gpu.utilization_percent)}
             />
             <ProgressBar percent={gpu.utilization_percent} label="GPU usage" />
-            <KeyValueRow label="Temperature" value={formatTemp(gpu.temperature_celsius)} />
+            <KeyValueRow
+              label="Temperature"
+              value={formatTemp(gpu.temperature_celsius)}
+            />
             <KeyValueRow
               label="VRAM"
               value={
@@ -502,7 +657,11 @@ function GpuSection({ gpus }: { gpus: GpuMetrics[] | null }): React.JSX.Element 
             />
             <KeyValueRow
               label="Power"
-              value={gpu.power_watts === null ? null : `${gpu.power_watts.toFixed(1)} W`}
+              value={
+                gpu.power_watts === null
+                  ? null
+                  : `${gpu.power_watts.toFixed(1)} W`
+              }
             />
           </View>
         ))
@@ -512,7 +671,70 @@ function GpuSection({ gpus }: { gpus: GpuMetrics[] | null }): React.JSX.Element 
 }
 
 // ---------------------------------------------------------------------------
-// System info + agent health
+// Ollama
+// ---------------------------------------------------------------------------
+
+function OllamaSection({
+  ollama,
+}: {
+  ollama: OllamaInfo | null;
+}): React.JSX.Element {
+  const available = ollama?.available === true;
+  return (
+    <Section title="Ollama" icon={Sparkles}>
+      {!available ? (
+        <Text style={styles.unavailableNote}>
+          Ollama not detected on this machine. This is an optional integration,
+          not an error.
+        </Text>
+      ) : (
+        <>
+          <View style={styles.badgesRow}>
+            <Chip label="available" tone="healthy" />
+            {ollama?.version ? <Chip label={`v${ollama.version}`} /> : null}
+          </View>
+          <KeyValueRow
+            label="Installed models"
+            value={
+              ollama?.models && ollama.models.length > 0
+                ? String(ollama.models.length)
+                : null
+            }
+          />
+          {(ollama?.models ?? []).map((model, index) => (
+            <KeyValueRow
+              key={`ollama-model-${index}`}
+              label={model.name ?? 'model'}
+              value={formatBytes(model.size_bytes)}
+            />
+          ))}
+          <KeyValueRow
+            label="Loaded in memory"
+            value={
+              ollama?.loaded && ollama.loaded.length > 0
+                ? String(ollama.loaded.length)
+                : null
+            }
+          />
+          {(ollama?.loaded ?? []).map((model, index) => (
+            <KeyValueRow
+              key={`ollama-loaded-${index}`}
+              label={model.name ?? 'model'}
+              value={
+                model.vram_bytes !== null
+                  ? `${formatBytes(model.vram_bytes)} VRAM`
+                  : formatBytes(model.size_bytes)
+              }
+            />
+          ))}
+        </>
+      )}
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// System
 // ---------------------------------------------------------------------------
 
 function SystemSection({
@@ -529,7 +751,7 @@ function SystemSection({
           system.distribution_version ? ` ${system.distribution_version}` : ''
         }`;
   return (
-    <Section title="System">
+    <Section title="System" icon={Info}>
       <KeyValueRow label="Hostname" value={system.hostname} />
       <KeyValueRow label="Distribution" value={distribution} />
       <KeyValueRow label="Kernel" value={system.kernel} />
@@ -577,13 +799,25 @@ function SystemSection({
               }
             />
             {(health.collection_errors ?? 0) > 0 ? (
-              <Tag label={`Collection errors: ${health.collection_errors}`} severity="warning" />
+              <Tag
+                label={`Collection errors: ${health.collection_errors}`}
+                severity="warning"
+              />
             ) : null}
           </View>
-          <KeyValueRow label="Queue depth" value={health.queue_depth === null ? null : String(health.queue_depth)} />
+          <KeyValueRow
+            label="Queue depth"
+            value={
+              health.queue_depth === null ? null : String(health.queue_depth)
+            }
+          />
           <KeyValueRow
             label="Send failures"
-            value={health.send_failures === null ? null : String(health.send_failures)}
+            value={
+              health.send_failures === null
+                ? null
+                : String(health.send_failures)
+            }
           />
           <KeyValueRow label="Last send error" value={health.last_send_error} />
         </>
@@ -593,13 +827,17 @@ function SystemSection({
 }
 
 // ---------------------------------------------------------------------------
-// Docker node info
+// Docker
 // ---------------------------------------------------------------------------
 
-function DockerSection({ docker }: { docker: DockerInfo | null }): React.JSX.Element {
+function DockerSection({
+  docker,
+}: {
+  docker: DockerInfo | null;
+}): React.JSX.Element {
   if (docker === null || docker.available === false) {
     return (
-      <Section title="Docker">
+      <Section title="Docker" icon={Boxes}>
         <Text style={styles.unavailableNote} testID="docker-unavailable-note">
           Docker is not available on this node (socket absent or unreadable).
           This is not an error state.
@@ -608,14 +846,25 @@ function DockerSection({ docker }: { docker: DockerInfo | null }): React.JSX.Ele
     );
   }
   const containers = docker.containers ?? [];
+  const keys = uniqueKeys(
+    containers,
+    (container: DockerContainer) => container.id ?? container.name ?? 'container',
+  );
   return (
-    <Section title="Docker">
+    <Section title="Docker" icon={Boxes}>
       <View style={styles.badgesRow}>
-        {docker.node_role ? <Tag label={`Role: ${docker.node_role}`} severity={docker.node_role === 'manager' ? 'healthy' : 'unknown'} /> : null}
+        {docker.node_role ? (
+          <Tag
+            label={`Role: ${docker.node_role}`}
+            severity={docker.node_role === 'manager' ? 'healthy' : 'unknown'}
+          />
+        ) : null}
         {docker.node_availability ? (
           <Tag
             label={`Availability: ${docker.node_availability}`}
-            severity={docker.node_availability === 'active' ? 'healthy' : 'warning'}
+            severity={
+              docker.node_availability === 'active' ? 'healthy' : 'warning'
+            }
           />
         ) : null}
         {docker.manager_status ? (
@@ -626,21 +875,64 @@ function DockerSection({ docker }: { docker: DockerInfo | null }): React.JSX.Ele
       <KeyValueRow label="Swarm state" value={docker.swarm_node_state} />
       <KeyValueRow
         label="Containers"
-        value={containers.length === 0 ? null : `${containers.length} on this node`}
+        value={
+          containers.length === 0
+            ? null
+            : `${containers.length} on this node`
+        }
       />
+      {containers.map((container, index) => (
+        <View key={keys[index]} style={styles.deviceBlock}>
+          <View style={styles.deviceTitleRow}>
+            <Text style={styles.deviceName} numberOfLines={1}>
+              {container.name ?? 'container'}
+            </Text>
+            <Tag
+              label={container.state ?? 'state n/a'}
+              severity={
+                container.state === 'running'
+                  ? 'healthy'
+                  : container.state === 'exited'
+                    ? 'critical'
+                    : 'warning'
+              }
+            />
+          </View>
+          <Text style={styles.deviceMount} numberOfLines={1}>
+            {container.image ?? 'image n/a'}
+          </Text>
+          <KeyValueRow
+            label="Health"
+            value={container.health ?? null}
+            warn={container.health === 'unhealthy'}
+          />
+          <KeyValueRow
+            label="Restarts"
+            value={
+              container.restart_count === null
+                ? null
+                : String(container.restart_count)
+            }
+            warn={
+              container.restart_count !== null && container.restart_count > 5
+            }
+          />
+        </View>
+      ))}
     </Section>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Styles
-// ---------------------------------------------------------------------------
 
 const styles = StyleSheet.create({
   headerStatusRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
+    gap: spacing.sm,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
   },
   sectionCard: {
     padding: layout.cardPadding,
@@ -648,7 +940,7 @@ const styles = StyleSheet.create({
   },
   metricRow: {
     flexDirection: 'row',
-    gap: spacing.md,
+    gap: spacing.sm,
   },
   coreGrid: {
     flexDirection: 'row',
@@ -656,11 +948,11 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   coreCell: {
-    flexBasis: `${Math.floor(100 / PER_CORE_COLUMNS) - 3}%`,
+    flexBasis: `${Math.floor(100 / PER_CORE_COLUMNS) - 2}%`,
   },
   deviceBlock: {
     gap: spacing.sm,
-    paddingBottom: spacing.sm,
+    paddingVertical: spacing.sm,
     borderBottomWidth: 1,
     borderBottomColor: palette.border.subtle,
   },
@@ -670,21 +962,40 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: spacing.md,
   },
+  deviceNameWrap: {
+    flex: 1,
+    gap: 1,
+  },
   deviceName: {
-    ...type.body,
-    fontWeight: '600',
+    ...type.bodyStrong,
+    fontSize: 14,
   },
   deviceMount: {
     ...type.caption,
-    flex: 1,
-    textAlign: 'right',
+    fontSize: 11,
+  },
+  devicePercent: {
+    ...type.bodyStrong,
+    fontVariant: ['tabular-nums'],
+  },
+  factGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
   },
   badgesRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: spacing.sm,
   },
+  fanRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
   unavailableNote: {
     ...type.caption,
+    color: palette.text.muted,
+    lineHeight: 18,
   },
 });

@@ -43,6 +43,13 @@ export interface MonitoringStatus {
  * in widget data).
  */
 export interface WidgetConfig {
+  gatewayUrl?: string | null;
+  pollIntervalSeconds?: number;
+  backgroundModeEnabled?: boolean;
+  credentialsConfigured?: boolean;
+  monitoringRunning?: boolean;
+  serviceState?: string;
+  transport?: string;
   [key: string]: unknown;
 }
 
@@ -53,6 +60,10 @@ interface HomelabMonitorModule {
   refreshWidget(): Promise<void>;
   getWidgetConfiguration(): Promise<WidgetConfig>;
   updateGatewayConfiguration(config: MonitoringConfig): Promise<void>;
+  pushWidgetOverview(overviewJson: string): Promise<void>;
+  markWidgetGatewayUnreachable(): Promise<void>;
+  setBackgroundMode(enabled: boolean): Promise<void>;
+  consumePendingMachineDeepLink(): Promise<string | null>;
 }
 
 const nativeModule = NativeModules.HomelabMonitor as
@@ -77,6 +88,10 @@ export interface MonitoringBridge {
   refreshWidget(): Promise<void>;
   getWidgetConfiguration(): Promise<WidgetConfig>;
   updateGatewayConfiguration(config: MonitoringConfig): Promise<void>;
+  pushWidgetOverview(overviewJson: string): Promise<void>;
+  markWidgetGatewayUnreachable(): Promise<void>;
+  setBackgroundMode(enabled: boolean): Promise<void>;
+  consumePendingMachineDeepLink(): Promise<string | null>;
 }
 
 export const monitoringBridge: MonitoringBridge = {
@@ -103,5 +118,21 @@ export const monitoringBridge: MonitoringBridge = {
   updateGatewayConfiguration: (config) =>
     nativeModule
       ? nativeModule.updateGatewayConfiguration(config)
+      : Promise.reject(unavailableError()),
+  pushWidgetOverview: (overviewJson) =>
+    nativeModule
+      ? nativeModule.pushWidgetOverview(overviewJson)
+      : Promise.reject(unavailableError()),
+  markWidgetGatewayUnreachable: () =>
+    nativeModule
+      ? nativeModule.markWidgetGatewayUnreachable()
+      : Promise.reject(unavailableError()),
+  setBackgroundMode: (enabled) =>
+    nativeModule
+      ? nativeModule.setBackgroundMode(enabled)
+      : Promise.reject(unavailableError()),
+  consumePendingMachineDeepLink: () =>
+    nativeModule
+      ? nativeModule.consumePendingMachineDeepLink()
       : Promise.reject(unavailableError()),
 };

@@ -1,9 +1,8 @@
 /**
- * MetricCard — THE one metric card. Variants:
- * - 'default': glass card, 24pt hero value.
- * - 'compact': dense card for per-core grids and in-card metrics.
- * Optional StatusDot, optional trend Sparkline, honest "n/a" rendering for
- * unavailable metrics (`unavailable`).
+ * MetricCard — the single metric presentation component. Variants:
+ * - 'default': primary card with an optional icon and progress bar;
+ * - 'compact': dense variant for grids and in-card metrics.
+ * Values are pre-formatted; null renders "n/a" via the caller's formatter.
  */
 
 import React from 'react';
@@ -14,7 +13,9 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { glassCard, layout, palette, spacing, type } from '../theme/tokens';
+import type { LucideIcon } from 'lucide-react-native';
+import { glassCard, iconSize, layout, palette, spacing, type } from '../theme/tokens';
+import { ProgressBar } from './ProgressBar';
 import { StatusDot } from './StatusDot';
 import { Sparkline } from './Sparkline';
 
@@ -25,15 +26,17 @@ export interface MetricCardProps {
   /** Pre-formatted value (formatters render "n/a" for null). */
   value: string;
   unit?: string | null;
-  /** True when the metric is unavailable — dims the value honestly. */
   unavailable?: boolean;
-  /** Status word rendered as a dot next to the title. */
   status?: string | null;
   statusColor?: string | null;
   trend?: ReadonlyArray<number | null> | null;
   variant?: MetricCardVariant;
   caption?: string | null;
-  /** Optional layout tweaks (width/flex for grids). */
+  icon?: LucideIcon;
+  /** Optional 0..100 bar under the value (the number remains the hero). */
+  percent?: number | null;
+  /** Optional value color override (e.g. severity). */
+  valueColor?: string | null;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }
@@ -48,6 +51,9 @@ export function MetricCard({
   trend,
   variant = 'default',
   caption,
+  icon: IconComponent,
+  percent,
+  valueColor,
   style,
   testID,
 }: MetricCardProps): React.JSX.Element {
@@ -59,8 +65,15 @@ export function MetricCard({
       testID={testID}
     >
       <View style={styles.titleRow}>
+        {IconComponent ? (
+          <IconComponent
+            size={compact ? iconSize.sm : iconSize.md}
+            color={palette.text.muted}
+            strokeWidth={1.8}
+          />
+        ) : null}
         {status !== null && status !== undefined && statusColor ? (
-          <StatusDot color={statusColor} label={status} size={8} />
+          <StatusDot color={statusColor} label={status} size={7} />
         ) : null}
         <Text
           style={compact ? styles.compactTitle : styles.title}
@@ -74,6 +87,7 @@ export function MetricCard({
           style={[
             compact ? styles.compactValue : styles.value,
             unavailable ? styles.unavailableValue : null,
+            valueColor ? { color: valueColor } : null,
           ]}
           numberOfLines={1}
         >
@@ -85,13 +99,16 @@ export function MetricCard({
           </Text>
         ) : null}
       </View>
+      {percent !== undefined ? (
+        <ProgressBar percent={percent} label={title} height={compact ? 4 : 5} />
+      ) : null}
       {caption ? (
         <Text style={styles.caption} numberOfLines={2}>
           {caption}
         </Text>
       ) : null}
       {trend && trend.length > 1 ? (
-        <Sparkline data={trend} height={compact ? 20 : 28} />
+        <Sparkline data={trend} height={compact ? 18 : 26} />
       ) : null}
     </View>
   );
@@ -101,44 +118,51 @@ const styles = StyleSheet.create({
   defaultCard: {
     padding: layout.cardPadding,
     gap: spacing.xs,
+    flex: 1,
   },
   compactCard: {
     padding: spacing.md,
     gap: 2,
+    flex: 1,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: spacing.xs,
+    minHeight: 18,
   },
   title: {
     ...type.cardTitle,
+    flex: 1,
   },
   compactTitle: {
     ...type.cardTitle,
-    fontSize: 11,
-    letterSpacing: 1,
+    fontSize: 10,
+    flex: 1,
   },
   valueRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: spacing.xs,
+    minHeight: 32,
   },
   value: {
     ...type.metricValue,
   },
   compactValue: {
     ...type.metricValue,
-    fontSize: 16,
+    fontSize: 19,
+    letterSpacing: -0.3,
   },
   unavailableValue: {
-    color: palette.text.secondary,
+    color: palette.text.muted,
   },
   unit: {
     ...type.metricUnit,
-    paddingBottom: 3,
+    paddingBottom: 4,
   },
   caption: {
     ...type.caption,
+    fontSize: 11,
   },
 });

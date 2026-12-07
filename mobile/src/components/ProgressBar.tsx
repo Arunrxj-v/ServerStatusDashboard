@@ -1,7 +1,6 @@
 /**
- * ProgressBar — rounded track on bg.elevated; the fill color encodes
- * severity (< 70 healthy, < 90 warning, >= 90 critical). A null percent is
- * an EMPTY track (unavailable), never a zero-width "0%" lie.
+ * ProgressBar — thin track with a severity-colored fill. A null percent is
+ * an empty track (unavailable), never a fabricated 0%.
  */
 
 import React from 'react';
@@ -13,14 +12,13 @@ import { palette, spacing } from '../theme/tokens';
 export interface ProgressBarProps {
   percent: number | null;
   height?: number;
-  /** Accessible name for the bar, e.g. "Memory usage". */
   label?: string;
   testID?: string;
 }
 
 export function ProgressBar({
   percent,
-  height = 8,
+  height = 5,
   label,
   testID,
 }: ProgressBarProps): React.JSX.Element {
@@ -38,7 +36,7 @@ export function ProgressBar({
           : undefined
       }
       testID={testID}
-      style={styles.trackWrapper}
+      style={styles.wrapper}
     >
       <View
         style={[
@@ -66,9 +64,8 @@ export function ProgressBar({
 }
 
 const styles = StyleSheet.create({
-  trackWrapper: {
-    // Space for touch targets when bars are tappable rows.
-    paddingVertical: spacing.xs,
+  wrapper: {
+    paddingVertical: spacing.xxs,
   },
   track: {
     flex: 1,

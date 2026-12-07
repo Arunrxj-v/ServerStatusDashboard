@@ -1,7 +1,7 @@
 /**
- * Safe-area screen wrapper — the shell every screen renders inside.
- * Applies screen padding (20), the base background, the 28 semibold screen
- * title (one per screen), and an optional back action for stack screens.
+ * Safe-area screen shell. Every screen renders through this: consistent
+ * background, header hierarchy, scrolling and bottom inset. Root tabs use the
+ * tab bar's inset; pushed stack screens pass `bottomInset`.
  */
 
 import React from 'react';
@@ -14,18 +14,26 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
+import { ChevronLeft } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { layout, palette, spacing, type } from '../theme/tokens';
+import {
+  iconSize,
+  layout,
+  palette,
+  spacing,
+  type,
+} from '../theme/tokens';
 
 export interface ScreenProps {
   title: string;
-  /** Stack screens pass goBack to render a back action. */
+  /** Optional brand/context eyebrow above the title. */
+  eyebrow?: string;
+  /** Optional supporting line under the title. */
+  subtitle?: string;
   onBack?: () => void;
   backLabel?: string;
-  /** Right-aligned element in the title row (e.g. a live status chip). */
   headerRight?: React.ReactNode;
   scroll?: boolean;
-  /** Apply the bottom safe-area inset (root-stack screens without a tab bar). */
   bottomInset?: boolean;
   contentStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
@@ -33,6 +41,8 @@ export interface ScreenProps {
 
 export function Screen({
   title,
+  eyebrow,
+  subtitle,
   onBack,
   backLabel = 'Back',
   headerRight,
@@ -41,13 +51,15 @@ export function Screen({
   contentStyle,
   children,
 }: ScreenProps): React.JSX.Element {
-  const content = (
-    <View style={[styles.content, contentStyle]}>{children}</View>
-  );
+  const content = <View style={[styles.content, contentStyle]}>{children}</View>;
 
   return (
     <SafeAreaView
-      edges={bottomInset ? ['top', 'left', 'right', 'bottom'] : ['top', 'left', 'right']}
+      edges={
+        bottomInset
+          ? ['top', 'left', 'right', 'bottom']
+          : ['top', 'left', 'right']
+      }
       style={styles.safeArea}
     >
       <View style={styles.headerRow}>
@@ -57,17 +69,37 @@ export function Screen({
             accessibilityLabel={backLabel}
             onPress={onBack}
             style={styles.backTarget}
+            hitSlop={8}
           >
-            <Text style={styles.backLabel}>{backLabel}</Text>
+            <ChevronLeft
+              size={iconSize.lg}
+              color={palette.accent.primary}
+              strokeWidth={2}
+            />
           </TouchableOpacity>
         ) : null}
-        <Text style={styles.title}>{title}</Text>
+        <View style={styles.titleBlock}>
+          {eyebrow ? <Text style={styles.eyebrow}>{eyebrow}</Text> : null}
+          <Text
+            accessibilityRole="header"
+            style={styles.title}
+            numberOfLines={1}
+          >
+            {title}
+          </Text>
+          {subtitle ? (
+            <Text style={styles.subtitle} numberOfLines={2}>
+              {subtitle}
+            </Text>
+          ) : null}
+        </View>
         <View style={styles.headerRight}>{headerRight}</View>
       </View>
       {scroll ? (
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
           {content}
         </ScrollView>
@@ -86,24 +118,31 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
+    gap: spacing.sm,
     paddingHorizontal: layout.screenPadding,
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
     minHeight: layout.touchTarget,
   },
   backTarget: {
-    minHeight: layout.touchTarget,
+    width: layout.touchTarget,
+    height: layout.touchTarget,
+    alignItems: 'flex-start',
     justifyContent: 'center',
   },
-  backLabel: {
-    ...type.body,
-    color: palette.accent.primary,
-    fontWeight: '600',
+  titleBlock: {
+    flex: 1,
+    gap: 1,
+  },
+  eyebrow: {
+    ...type.eyebrow,
   },
   title: {
     ...type.screenTitle,
-    flex: 1,
+  },
+  subtitle: {
+    ...type.caption,
+    color: palette.text.secondary,
   },
   headerRight: {
     flexDirection: 'row',

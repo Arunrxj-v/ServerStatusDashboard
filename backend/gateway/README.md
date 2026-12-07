@@ -51,18 +51,33 @@ app/
   api/       routes (auth, agents, telemetry, overview, nodes, history,
              alerts, health, ws) + dependency wiring
   cli.py     homelab-gateway: create/list/revoke-credential, migrate, serve
-alembic/     handwritten 0001_initial (verified == metadata by the test suite)
-tests/       101 tests: fresh SQLite per test, schema via the migration
+app/alembic/  migration scripts shipped INSIDE the package (env.py, template,
+             versions/0001_initial) — located with importlib.resources so they
+             work from editable installs, wheels and the Docker image
+app/api/routes/docker.py  read-only Docker/Swarm views over agent snapshots
+tests/       116 tests: fresh SQLite per test, schema via the migration,
+             full-stack agent integration (real agent binary + real gateway),
+             and a wheel-content packaging test
 ```
 
-`app/api/routes/docker.py` is owned by a later agent and included via a
-guarded import (see `app/main.py`).
+## Migrations
+
+Migration files are package data; do not move them outside `app/alembic`.
+`homelab-gateway migrate` and startup migration use
+`importlib.resources.files("app.db").parent / "alembic"` (the `app.db`
+subpackage is gateway-only and unambiguous even though the shared contract
+agent also installs a top-level `app`).
 
 ## Tests
 
 ```bash
+# The integration suite launches the real agent binary from its own venv:
+(cd ../agent && uv sync)
 uv run ruff check .
 uv run pytest
+
+# Non-editable wheel install + migrations in a fresh venv:
+bash scripts/verify_wheel_install.sh
 ```
 
 ## Known limitations (per ADRs)

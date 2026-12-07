@@ -9,7 +9,8 @@
 # SECURITY: agent/client tokens and secrets are NOT in this backup by design?
 # They ARE in the DB (hashed) — treat the backup as sensitive: it contains
 # hashed credentials and every metric ever stored. chmod 0600 is enforced.
-# Keystores/tokens stored OUTSIDE the DB (e.g. /etc/homelab/agent/token) are
+# Credentials/token state stored OUTSIDE the DB
+# (/etc/homelab/agent/credentials, /var/lib/homelab-agent/tokens.json) are
 # NOT included: back them up separately (pass/vault), never in this tar.
 set -euo pipefail
 

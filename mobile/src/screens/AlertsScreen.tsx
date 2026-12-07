@@ -1,14 +1,14 @@
 /**
- * AlertsScreen — open/all filter; rows pair the severity color with the
- * severity word (never color-only), rule, node, opened/resolved times.
+ * AlertsScreen — open/all filter with severity paired to a word, rule, node
+ * and opened/resolved times.
  */
 
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { Bell, CheckCircle2, ListFilter } from 'lucide-react-native';
 import { describeApiError } from '../api/client';
 import { ageSeconds, formatAge, parseTimestamp } from '../domain/format';
-import { alertSeverityColor } from '../domain/status';
 import type { Alert } from '../domain/types';
 import { useAlerts } from '../hooks/useAlerts';
 import { useNow } from '../hooks/useNow';
@@ -18,12 +18,13 @@ import { EmptyState } from '../components/EmptyState';
 import { ErrorState } from '../components/ErrorState';
 import { LoadingSkeleton } from '../components/LoadingSkeleton';
 import { Screen } from '../components/Screen';
+import { SegmentedControl } from '../components/SegmentedControl';
+import { SummaryTile } from '../components/SummaryTile';
 import { useSession } from '../state/session';
 import {
   glassCard,
   layout,
   palette,
-  radius,
   spacing,
   type,
 } from '../theme/tokens';
@@ -39,6 +40,7 @@ export function AlertsScreen(): React.JSX.Element {
 
   const rows = alerts.data?.alerts ?? [];
   const openCount = rows.filter((alert) => alert.state !== 'resolved').length;
+  const resolvedCount = rows.filter((alert) => alert.state === 'resolved').length;
 
   let body: React.ReactNode;
   if (!connected) {
@@ -80,11 +82,26 @@ export function AlertsScreen(): React.JSX.Element {
   } else {
     body = (
       <>
-        {filter === 'open' ? (
-          <Text style={styles.countNote}>
-            {openCount} open alert{openCount === 1 ? '' : 's'}
-          </Text>
-        ) : null}
+        <View style={styles.summaryRow}>
+          <SummaryTile
+            icon={Bell}
+            label="Open"
+            value={String(openCount)}
+            tone={openCount > 0 ? 'warning' : 'healthy'}
+          />
+          <SummaryTile
+            icon={CheckCircle2}
+            label="Resolved"
+            value={String(resolvedCount)}
+            tone="neutral"
+          />
+          <SummaryTile
+            icon={ListFilter}
+            label="Shown"
+            value={String(rows.length)}
+            tone="accent"
+          />
+        </View>
         <View style={[glassCard, styles.card]} testID="alerts-list">
           {rows.map((alert) => (
             <View key={alert.id} style={styles.alertBlock}>
@@ -100,36 +117,22 @@ export function AlertsScreen(): React.JSX.Element {
   return (
     <Screen
       title="Alerts"
+      subtitle="Gateway-side rules evaluated on accepted telemetry"
       onBack={() => {
         navigation.goBack();
       }}
     >
       {connected ? (
-        <View style={styles.filterRow} testID="alerts-filter">
-          {(['open', 'all'] as const).map((value) => (
-            <TouchableOpacity
-              key={value}
-              accessibilityRole="button"
-              accessibilityLabel={`${value === 'open' ? 'Open' : 'All'} alerts`}
-              onPress={() => {
-                setFilter(value);
-              }}
-              style={[
-                styles.filterOption,
-                filter === value ? styles.filterOptionActive : null,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.filterLabel,
-                  filter === value ? styles.filterLabelActive : null,
-                ]}
-              >
-                {value === 'open' ? 'Open' : 'All'}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
+        <SegmentedControl<Filter>
+          options={[
+            { value: 'open', label: 'Open' },
+            { value: 'all', label: 'All' },
+          ]}
+          value={filter}
+          onChange={setFilter}
+          label="Alert filter"
+          testID="alerts-filter"
+        />
       ) : null}
       {body}
     </Screen>
@@ -153,34 +156,10 @@ function ResolvedNote({ alert }: { alert: Alert }): React.JSX.Element | null {
 }
 
 const styles = StyleSheet.create({
-  filterRow: {
+  summaryRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: spacing.sm,
-  },
-  filterOption: {
-    flex: 1,
-    backgroundColor: palette.bg.elevated,
-    borderRadius: radius.button,
-    borderWidth: 1,
-    borderColor: palette.border.subtle,
-    minHeight: layout.touchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  filterOptionActive: {
-    borderColor: palette.accent.primary,
-  },
-  filterLabel: {
-    ...type.body,
-    color: palette.text.secondary,
-    fontWeight: '600',
-    fontSize: 14,
-  },
-  filterLabelActive: {
-    color: palette.accent.primary,
-  },
-  countNote: {
-    ...type.caption,
   },
   card: {
     padding: layout.cardPadding,
@@ -195,5 +174,6 @@ const styles = StyleSheet.create({
   resolvedNote: {
     ...type.caption,
     color: palette.status.healthy,
+    fontSize: 11,
   },
 });

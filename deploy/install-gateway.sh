@@ -6,8 +6,9 @@
 # Usage:
 #   sudo ./install-gateway.sh [--repo-dir /path/to/repo] [--dry-run] [--compose]
 #
-# Default: native systemd install. --compose only prints the docker compose
-# path (deploy/docker-compose.gateway.yml) for Swarm-friendly deployments.
+# Default: native systemd install. --compose only prints the docker compose path.
+# Requires Python >= 3.11 (the gateway's minimum). Ubuntu 24.04 ships 3.12;
+# Ubuntu 22.04 ships 3.10, so set HOMELAB_PYTHON=python3.11/3.12 if installed.
 set -euo pipefail
 
 SERVICE_USER="homelab-gateway"
@@ -18,6 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DRY_RUN=0
 COMPOSE=0
+PYTHON_BIN=""
 
 log() { printf '\033[1;34m[install-gateway]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[install-gateway] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -43,6 +45,23 @@ if [ "$COMPOSE" -eq 1 ]; then
 fi
 if [ "$DRY_RUN" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then fail "run as root (sudo) or use --dry-run"; fi
 
+# The gateway requires Python >= 3.11 (see backend/gateway/pyproject.toml).
+if [ -n "${HOMELAB_PYTHON:-}" ]; then
+  PYTHON_BIN="$HOMELAB_PYTHON"
+  "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' \
+    || fail "$PYTHON_BIN is older than Python 3.11"
+else
+  for candidate in python3.12 python3.11 python3; do
+    if command -v "$candidate" >/dev/null 2>&1 \
+       && "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+      PYTHON_BIN="$candidate"
+      break
+    fi
+  done
+  [ -n "$PYTHON_BIN" ] || fail "Python >= 3.11 is required for the gateway. Ubuntu 24.04 ships it; on 22.04 install python3.11+ or set HOMELAB_PYTHON."
+fi
+log "python: $PYTHON_BIN ($("$PYTHON_BIN" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))'))"
+
 if id "$SERVICE_USER" >/dev/null 2>&1; then log "user exists"; else
   run useradd --system --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
 fi
@@ -62,7 +81,7 @@ run install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$INSTALL_DIR"
 run install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$STATE_DIR/data"
 
 if [ ! -x "$INSTALL_DIR/venv/bin/python" ]; then
-  run python3 -m venv "$INSTALL_DIR/venv"
+  run "$PYTHON_BIN" -m venv "$INSTALL_DIR/venv"
 fi
 run "$INSTALL_DIR/venv/bin/pip" install --no-cache-dir --quiet --upgrade pip
 # Gateway depends on the agent package by path (shared telemetry contract),

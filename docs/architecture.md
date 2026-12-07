@@ -1,109 +1,136 @@
-# Architecture
+# Homelab Monitor — Architecture
 
-Homelab Monitor is a private, monitoring-only observability system for a
-two-node Ubuntu homelab (a Ryzen-based home server and an HP laptop) that
-runs a Docker Swarm cluster over Tailscale, with an Android app and a native
-home-screen widget as the primary interface.
+## System overview
 
-```text
-                  ANDROID PHONE
-                       |
-             +---------------------+
-             |  Flutter Application|   detailed monitoring, charts, settings
-             +----------+----------+
-                        |  MethodChannel
-             +----------v----------+
-             | Android Monitoring   |   foreground service, Glance widget
-             | Foreground Service   |
-             +----------+----------+
-                        |  Tailscale, HTTPS + WebSocket
-             +----------v----------+
-             | HOME SERVER          |
-             |  FastAPI Gateway     |   auth, aggregation, alerts, history
-             |  SQLite              |
-             +----------+----------+
-                        |  Tailscale, HTTPS (agent-initiated pushes)
-               +--------+--------+
-               |                 |
-        +------v------+   +------v------+
-        | HOME SERVER |   | HP LAPTOP   |
-        |   Agent      |   |   Agent     |   psutil, /proc, /sys, lm-sensors,
-        +-------------+   +-------------+   Docker Engine API (read-only)
+```
+┌──────────────── Ubuntu: home-server ────────────────┐   ┌──────── Ubuntu: hp-laptop ────────┐
+│  homelab-agent (systemd, host-level)                │   │  homelab-agent (systemd, host)     │
+│   collectors: /proc /sys psutil hwmon amdgpu        │   │   same collectors                 │
+│   docker (read-only swarm manager view)             │   │   docker (worker view)            │
+│   ollama (localhost)                                │   │                                   │
+└───────────────┬─────────────────────────────────────┘   └──────────────┬────────────────────┘
+                │  Tailscale. Agent client credential → access/refresh    │
+                │  tokens (rotating, 0600 state file) → telemetry 2 s     │
+                ▼                                                        ▼
+┌─────────────── Ubuntu: home-server — FastAPI gateway ───────────────────────────────────┐
+│  auth (opaque tokens, rotating refresh, reuse revocation, ws tickets)                     │
+│  ingest (strict schema, node binding, boot_id+sequence dedupe, receipt time)              │
+│  status engine (online/delayed/offline/degraded/unknown) · alerts · history (10 s/30 d)  │
+│  SQLite (SQLAlchemy 2 async + Alembic, migrations inside the package) · WS fan-out        │
+│  admin CLI (credential create/list/revoke, migrate, serve)                                │
+└───────────────┬─────────────────────────────────────────────────────────────────────────┘
+                │  Tailscale HTTPS via `tailscale serve`; client credential
+                ▼
+┌─────────────── Android: React Native app + native Kotlin ───────────────────────────────┐
+│  RN screens (8) · TanStack Query polling · Keychain · design system                      │
+│  MonitoringService (dataSync FGS): own token pair → WS → validate → DataStore → widget   │
+│  HomeServerWidget + HpLaptopWidget (Glance): one node each, honest freshness             │
+│  MonitoringWorker (WorkManager 15 min) · WidgetFreshnessWorker · BootReceiver            │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Collection model: agent-initiated telemetry
-
-Machines push telemetry to the gateway; the gateway never reaches into the
-nodes. This means:
-
-- no SSH credentials to manage,
-- no inbound ports on the nodes,
-- each node's collection is independent — a dead gateway never stops local
-  collection (payloads queue boundedly),
-- disconnected nodes are detected by absence of telemetry, not by failed
-  polls.
-
-The home server runs the same agent as the laptop; the only extra component
-on the home server is the gateway process itself.
-
-## Honesty policy
-
-A metric that hardware, kernel or permissions cannot provide is reported as
-`null`, never `0` and never a fabricated value. Derived rates (CPU %,
-network B/s, disk B/s, process CPU %) are `null` until a baseline exists —
-the first sample after startup is never presented as a valid rate. The
-gateway, the app and the widget must never render stale data as live.
-
-## Component inventory (implementation status)
+## Components
 
 | Component | Path | Status |
 |---|---|---|
-| Linux monitoring agent | `backend/agent` | **implemented, tested (Phase 1)** |
-| FastAPI gateway | `backend/gateway` | not started (Phase 2) |
-| Flutter application | `mobile` | not started (Phase 3) |
-| Glance widget + service | `mobile/android` | not started (Phases 4-5) |
-| Docker/alert engine | gateway | not started (Phase 6) |
+| Shared telemetry contract | `backend/agent/app/models/` | Implemented (schema v1, strict) |
+| Linux agent | `backend/agent/app/` | Implemented, 174 tests |
+| FastAPI gateway | `backend/gateway/app/` | Implemented, 116 tests (incl. full-stack integration) |
+| Migration scripts | `backend/gateway/app/alembic/` | Shipped in the package; wheel verified |
+| React Native app | `mobile/src/` | Implemented, 100 Jest tests, `tsc` clean |
+| Native Android | `mobile/android/` | Implemented; 55 JVM tests; APK builds |
+| Deployment/CI | `deploy/`, `.github/workflows/` | Installers, units, compose, backups, CI |
 
-## Agent design (Phase 1 — implemented)
+## Agent design
 
-- **Collectors** (`app/collectors/`) are isolated: a failing or missing
-  sensor never takes down the agent, it just nulls its section and counts
-  an error. Collectors: cpu, memory, disk, network, temperature, gpu,
-  processes, system, docker, ollama.
-- **Telemetry contract** (`app/models/telemetry.py`): Pydantic v2 models,
-  strict (`extra="forbid"`), schema version 1, `boot_id` for replay defense.
-- **Transport** (`app/transport/`): httpx client, HMAC-signed requests
-  (timestamp + nonce + body digest), bearer credentials, typed error
-  classes (authentication vs. permanent rejection vs. retryable).
-- **Scheduler** (`app/scheduler.py`): drift-corrected collection loop,
-  bounded queue, exponential backoff with jitter, oldest-first flush so the
-  gateway sees increasing sequences, heartbeats, systemd watchdog pings.
-- **Reliability**: graceful SIGTERM shutdown, structured JSON logging,
-  localhost health endpoint (`127.0.0.1:9650/health`), clock-step
-  detection, bounded payload sizes with process-list trimming.
-- **Read-only by design**: the agent only ever collects. The Docker
-  collector issues only GET requests to the local Engine API; there is no
-  shell execution, no SSH, no process control.
+- **Collectors** (`app/collectors/`) are isolated: a failing or missing sensor
+  nulls only its section and increments `health.collection_errors`. CPU, memory,
+  storage, network, processes, system, temperatures/fans, GPU, Docker, Ollama.
+  Docker is GET-only against the Engine API; no shell, no SSH.
+- **Scheduler** (`app/scheduler.py`): 2 s drift-aware loop, monotonic sequence,
+  one `boot_id` per process, bounded drop-oldest outbound queue, sender and
+  heartbeat tasks, graceful SIGTERM shutdown, systemd watchdog pings.
+- **Credentials** (`app/credentials.py`): `client_id`/`client_secret` from env
+  or a 0600 JSON file owned by the service user. Never in YAML.
+- **Authentication** (`app/auth.py`): exchanges the credential for access +
+  refresh tokens, refreshes proactively within `refresh_skew_seconds`, retries
+  one 401 after a forced refresh, falls back to a full exchange when a refresh
+  is rejected, persists rotated tokens atomically (0600), re-reads a rotated
+  credentials file without a restart. No secret/token is ever logged.
+- **Transport** (`app/transport.py`): httpx client (TLS verified), bearer access
+  token, exponential backoff with jitter, bounded per-request attempts, honors
+  `Retry-After`, drops permanent 4xx rejections. Registration and heartbeat are
+  independent of telemetry.
+- **Health** (`GET 127.0.0.1:9650/healthz`): queue depth, drops, send counters,
+  `auth_state`, clock sync, collector timings. Loopback only.
+
+## Gateway design
+
+- **API** (`app/api/`): FastAPI routes; dependencies enforce credential kind
+  (agent vs client), bearer auth, and per-credential/address rate limits.
+- **Services** (`app/services/`): auth (scrypt secrets, opaque SHA-256 token
+  hashes, 15-min access, 30-day rotating refresh, reuse→revoke-all), telemetry
+  ingest (strict parse, node binding, 5-mismatch auto-revoke, boot_id+sequence
+  dedupe, receipt timestamp), status, history (10 s downsampling, 30 d), alerts,
+  WS broker (bound queue 32, 1013 on overflow).
+- **Domain** (`app/domain/`): pure status/freshness logic, framework-free.
+- **DB** (`app/db/`): SQLAlchemy 2 async + aiosqlite (WAL, FK, busy timeout),
+  repositories; Alembic migrations ship in `app/alembic` and are located with
+  `importlib.resources` (works editable, wheel, Docker).
+- **Auth surface**: `POST /api/v1/auth/token`, `/refresh`, `/ws-ticket`;
+  `WS /api/v1/ws/monitor?ticket=…`; `/api/v1/health` and `/` are the only
+  unauthenticated endpoints (health leaks only status/time/uptime). Docs are
+  disabled by default; there is no HTTP admin API — the CLI runs on the host.
+
+## Android design
+
+- RN UI: 8 screens (Overview, Machines, Machine Detail, Processes, Docker,
+  Analytics, Alerts, Settings, Diagnostics), TanStack Query polling, Zustand,
+  Keychain, Victory XL charts.
+- Native service: user-enabled `dataSync` FGS, own client-credential token pair
+  (AES/GCM via AndroidKeyStore), WS with polling fallback, backoff, honest
+  state, `onTimeout` → WorkManager fallback before stopping.
+- Widget: Jetpack Glance, both machines, three responsive layouts, empty/live/
+  stale/offline/gateway-unreachable states, manual refresh (one-shot worker),
+  tap-to-open. Renders from persisted DataStore snapshots after process death.
+- Credential consumers are independent (RN app and service each exchange the
+  client credential), so refresh rotation cannot trigger reuse detection across
+  consumers.
 
 ## Data flow
 
-1. Agent collects every 2 s (configurable) regardless of gateway state.
-2. Payload is serialized once; if it exceeds the size limit the process
-   lists are trimmed (totals kept).
-3. Queued payloads from an outage are flushed oldest-first, then the
-   current payload, keeping sequence order monotonic.
-4. The gateway validates the signature, node identity, sequence and
-   timestamp window, then updates `latest_metrics`, persists history and
-   broadcasts to WebSocket clients (Phase 2).
+1. Agent samples every 2 s → strict payload (null-honest) → token-authenticated
+   POST. Outages buffer in a bounded queue (drop-oldest); auth failures back off
+   and re-read the credentials file.
+2. Gateway re-validates, checks the credential's node binding, rejects
+   duplicate/replayed sequences for the same boot, stamps receipt time, updates
+   the latest snapshot, appends 10 s history, evaluates alerts, broadcasts.
+3. Freshness is computed from gateway receipt time only: live ≤ 15 s,
+   delayed ≤ 60 s, stale/offline beyond. Clients display it explicitly.
+4. Android polls REST in-app; the native service maintains the WS for the widget
+   and writes snapshots to DataStore; both recompute freshness at render time.
 
 ## Failure modes
 
 | Failure | Behavior |
 |---|---|
-| Gateway down | collection continues; bounded queue (default 300 payloads / 10 min); oldest dropped and counted |
-| Credentials rejected | fatal exit code 2 (no infinite retry) |
-| Sensor missing | section is null; never zero; health counts collection errors |
-| Clock step | `health.clock_synchronized: false` |
-| Docker socket unreadable | `docker.available: false` |
-| Ollama absent | `ollama.available: false`, no error — not an alert |
-| Process access denied | that process is skipped |
+| Gateway down | collection continues; bounded queue (300 ≈ 10 min); oldest dropped and counted; exponential backoff |
+| Credential rejected/revoked | `auth_state=rejected`, backoff, no crash loop; credentials-file rotation is adopted without restart |
+| Refresh rejected (rotation/reuse) | one full credential exchange recovers the token pair; gateway logs `refresh_reuse` and revokes the old pair |
+| Access token expired | proactive refresh; one forced refresh after a 401 |
+| Sensor missing | section null, counted as a collection error; never fabricated |
+| Clock step | `health.clock_synchronized=false`; freshness still uses gateway receipt time |
+| Docker socket unreadable | `docker.available=false`; not an error |
+| Ollama absent | `ollama.available=false`; never an alert |
+| FGS budget exhausted | WorkManager fallback; widget shows its true last update |
+
+## Deployment topology
+
+- Gateway: home server, systemd, loopback `127.0.0.1:8666`, SQLite on
+  `/var/lib/homelab-gateway`, TLS via `tailscale serve`, tailnet only.
+- Agents: host-level systemd on both machines, dedicated non-root user,
+  credentials/token state 0600, optional read-only Docker proxy.
+- Android: sideloaded APK; app and widget on the phone's tailnet.
+
+See `docs/architecture-decisions.md`, `docs/contracts/`, and
+`docs/dependency-map.md` for the binding decisions and contracts.
