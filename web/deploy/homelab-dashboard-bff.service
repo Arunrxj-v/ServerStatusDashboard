@@ -1,0 +1,36 @@
+[Unit]
+Description=Homelab Monitor dashboard BFF
+Documentation=file:/drive1/homelab-dashboard/app/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=homelab-dashboard
+Group=homelab-dashboard
+WorkingDirectory=/drive1/homelab-dashboard/app
+EnvironmentFile=/etc/homelab-dashboard/env
+ExecStart=@NODE_BIN@ /drive1/homelab-dashboard/app/server/index.mjs
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/drive1/homelab-dashboard
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

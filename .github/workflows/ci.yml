@@ -70,6 +70,30 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test -- --ci
 
+  web:
+    name: Web dashboard (typecheck + lint + tests + build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - run: npm run check:bundle
+      - name: Deployment script syntax
+        run: |
+          for f in deploy/*.sh; do bash -n "$f"; done
+          node --check scripts/verify-deployment.mjs
+
   android:
     name: Android (gradle test + assembleDebug)
     runs-on: ubuntu-latest
@@ -128,6 +152,9 @@ jobs:
           node-version: 22
       - name: npm audit
         working-directory: mobile
+        run: npm ci && npm audit --omit=dev || true
+      - name: npm audit (web)
+        working-directory: web
         run: npm ci && npm audit --omit=dev || true
       - name: Secret scan
         run: |
