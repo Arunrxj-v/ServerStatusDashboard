@@ -5,10 +5,10 @@ Private, monitoring-only observability for a two-node Ubuntu homelab
 glassmorphism React Native app and a **native Android home-screen widget** as
 the primary interface.
 
-**Status:** agent, gateway, React Native app and native widget/service are
-implemented; backend suites and the Android build are green. Deployment to the
-two Ubuntu hosts and on-device acceptance remain (see
-[`docs/implementation-status.md`](docs/implementation-status.md)).
+**Status:** agent, gateway, React Native app, native widget/service and the
+private web dashboard are implemented; backend, web and Android test suites are
+green. Deployment to the two Ubuntu hosts and final on-device acceptance remain
+(see [`docs/implementation-status.md`](docs/implementation-status.md)).
 
 ```text
 Android app + Glance widget (Tailscale HTTPS)
@@ -31,6 +31,7 @@ backend/
     tests/             116 tests incl. full-stack agent integration + packaging
     scripts/           verify_wheel_install.sh (non-editable install proof)
 mobile/                React Native 0.88 + native Kotlin (widget, FGS, worker)
+web/                   private React/Vite dashboard + server-side BFF + deploy/
 deploy/                installers, systemd units, compose, backup/restore
 docs/                  architecture, ADRs, contracts, deployment, security, tests
 .github/workflows/     CI: Python, JS, Android, wheel install, security scans
@@ -45,8 +46,8 @@ Full runbooks: [`docs/deployment/ubuntu-installation.md`](docs/deployment/ubuntu
    ```bash
    sudo deploy/install-gateway.sh
    # create one agent credential per node and one client credential for the phone:
-   sudo -u homelab-gateway env HOMELAB_GATEWAY_DB_PATH=/var/lib/homelab-gateway/data/gateway.sqlite \
-     /opt/homelab-gateway/venv/bin/homelab-gateway create-credential --kind agent --node-id home-server
+   sudo -u homelab-gateway env HOMELAB_GATEWAY_DB_PATH=/drive1/homelab-gateway/data/gateway.sqlite \
+     /drive1/homelab-gateway/venv/bin/homelab-gateway create-credential --kind agent --node-id home-server
    # ... --node-id hp-laptop, and --kind client --name oppo-reno-13
    sudo tailscale serve --bg 8666
    ```
@@ -63,7 +64,20 @@ Full runbooks: [`docs/deployment/ubuntu-installation.md`](docs/deployment/ubuntu
    rotating refresh tokens, persists them atomically (0600) and recovers from
    credential rotation without a restart. There is no static bearer token.
 
-3. **Android**: build/install the debug APK, enter the gateway URL
+3. **Web dashboard** (home server, private tailnet only):
+
+   ```bash
+   cd web
+   sudo ./deploy/deploy-dashboard.sh --source "$PWD"
+   # after local verification and approval only:
+   # sudo tailscale serve --bg --https=8446 http://127.0.0.1:8670
+   ```
+
+   See [`web/docs/DEPLOYMENT.md`](web/docs/DEPLOYMENT.md). The dashboard uses a
+   server-side BFF, an HttpOnly session cookie and a read-only gateway proxy; no
+   client secret reaches the browser.
+
+4. **Android**: build/install the debug APK, enter the gateway URL
    (`https://<dns>`, no port) and the `--kind client` credential in Settings →
    Save & Test, grant notifications, start the monitoring service, add the
    widget. See [`docs/deployment/android-build.md`](docs/deployment/android-build.md).
@@ -109,3 +123,5 @@ cd android && ./gradlew test assembleDebug
 | [`docs/deployment/`](docs/deployment/) | installation, configuration, troubleshooting, backup, Android |
 | [`docs/security/`](docs/security/) | threat model, audit, remediation |
 | [`docs/testing/`](docs/testing/) | test plan, results, limitations |
+| [`web/README.md`](web/README.md) | web dashboard architecture, auth, tests, security |
+| [`web/docs/DEPLOYMENT.md`](web/docs/DEPLOYMENT.md) | isolated Nginx/BFF deployment, Tailscale route, rollback |

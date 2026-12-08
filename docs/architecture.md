@@ -27,6 +27,13 @@
 │  HomeServerWidget + HpLaptopWidget (Glance): one node each, honest freshness             │
 │  MonitoringWorker (WorkManager 15 min) · WidgetFreshnessWorker · BootReceiver            │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
+
+┌─────────────── Web: private Tailscale dashboard ─────────────────────────────────────────┐
+│  React/Vite frontend + Nginx 127.0.0.1:8670                                              │
+│  Dashboard BFF 127.0.0.1:8671: server-side client credential, HttpOnly sessions,          │
+│  allowlisted read-only REST proxy, single WebSocket proxy                                 │
+│  Tailscale Serve :8446 (proposed, not enabled by the implementation)                      │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Components
@@ -127,7 +134,7 @@
 ## Deployment topology
 
 - Gateway: home server, systemd, loopback `127.0.0.1:8666`, SQLite on
-  `/var/lib/homelab-gateway`, TLS via `tailscale serve`, tailnet only.
+  `/drive1/homelab-gateway`, TLS via `tailscale serve`, tailnet only.
 - Agents: host-level systemd on both machines, dedicated non-root user,
   credentials/token state 0600, optional read-only Docker proxy.
 - Android: sideloaded APK; app and widget on the phone's tailnet.
