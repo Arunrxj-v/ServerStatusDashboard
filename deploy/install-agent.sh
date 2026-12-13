@@ -78,6 +78,27 @@ log "gateway:  $GATEWAY_URL"
 log "client:   $CLIENT_ID"
 log "repo:     $REPO_DIR"
 
+# 0. GPU discovery -------------------------------------------------------------
+# The agent discovers GPUs dynamically; collection.gpu merely opts out. Detect
+# the two supported backends so a GPU host is not left with an old config that
+# predates the gpu toggle. An explicit `gpu: false` is always preserved.
+GPU_KIND=""
+if command -v nvidia-smi >/dev/null 2>&1; then
+  GPU_KIND="nvidia (nvidia-smi)"
+else
+  for vendor_file in /sys/class/drm/card*/device/vendor; do
+    if [ -r "$vendor_file" ] && [ "$(cat "$vendor_file")" = "0x1002" ]; then
+      GPU_KIND="amd (sysfs)"
+      break
+    fi
+  done
+fi
+if [ -n "$GPU_KIND" ]; then
+  log "GPU detected: $GPU_KIND; collection.gpu defaults to enabled"
+else
+  log "no supported GPU detected; GPU collection will stay empty (not an error)"
+fi
+
 # 1. system user -------------------------------------------------------------
 if id "$SERVICE_USER" >/dev/null 2>&1; then
   log "user $SERVICE_USER exists"
@@ -130,6 +151,16 @@ else
   run install -m 0640 -o root -g "$SERVICE_USER" "$SCRIPT_DIR/agent/config.yaml" "$ETC_DIR/config.yaml"
   run sed -i "s#^  url: .*#  url: $GATEWAY_URL#" "$ETC_DIR/config.yaml"
   run sed -i "s#^  node_id: .*#  node_id: $NODE_ID#" "$ETC_DIR/config.yaml"
+fi
+
+# Older configs predate the gpu toggle. Adding the default is safe on hosts
+# without a GPU: the collector reports no entries instead of failing.
+if ! grep -q '^  gpu:' "$ETC_DIR/config.yaml"; then
+  run sed -i "/^collection:/a\\  gpu: true" "$ETC_DIR/config.yaml"
+  log "added collection.gpu: true to $ETC_DIR/config.yaml"
+fi
+if [ -n "$GPU_KIND" ] && grep -qEi '^  gpu:[[:space:]]*(false|no|off|0)[[:space:]]*$' "$ETC_DIR/config.yaml"; then
+  log "WARNING: GPU detected but collection.gpu is disabled in $ETC_DIR/config.yaml"
 fi
 
 # 6. client credential -----------------------------------------------------------

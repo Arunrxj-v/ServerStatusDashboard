@@ -25,6 +25,8 @@ collection:
   network: true
   temperatures: true
   processes: true
+  # Dynamic GPU discovery (NVIDIA via nvidia-smi, AMD via sysfs). Enabled by
+  # default; set false to opt out. No GPU present simply yields an empty section.
   gpu: true
   docker: true
   ollama: true

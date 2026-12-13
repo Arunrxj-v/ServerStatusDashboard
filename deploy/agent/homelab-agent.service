@@ -31,6 +31,10 @@ LockPersonality=yes
 MemoryDenyWriteExecute=no
 CapabilityBoundingSet=
 AmbientCapabilities=
+# GPU metrics: no sandbox relaxation is required. nvidia-smi only reads
+# /proc/driver/nvidia and the world-accessible /dev/nvidia* nodes (0666) and
+# needs no capabilities. Do NOT add PrivateDevices=yes: it would hide
+# /dev/nvidia* and silently disable NVIDIA collection.
 # The agent only needs to reach the gateway over the tailnet. Tighten further
 # with IPAddressAllow=<gateway tailnet IP> if desired:
 # IPAddressAllow=100.64.0.0/10

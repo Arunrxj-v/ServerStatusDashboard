@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from app.collectors.base import CollectorContext
-from app.collectors.gpu import GpuCollector
+from app.collectors.gpu import _NVIDIA_ARGS, GpuCollector
 from app.config import LimitsSection
 
 
@@ -56,12 +56,19 @@ async def test_non_amd_vendor_ignored(tmp_path):
     assert await collector.collect(_ctx()) == []
 
 
+async def test_nvidia_query_uses_fixed_arguments():
+    assert _NVIDIA_ARGS == [
+        "--query-gpu=name,utilization.gpu,temperature.gpu,memory.total,memory.used,power.draw",
+        "--format=csv,noheader,nounits",
+    ]
+
+
 async def test_nvidia_parsed_from_fixed_query_output(tmp_path):
     async def query(binary):
         assert binary == "/usr/bin/nvidia-smi"
         return (
-            "NVIDIA GeForce RTX 3060, 35, 60, 6000, 12000, 115.5\n"
-            "NVIDIA GeForce RTX 3060, [Not Supported], 61, 6100, 12000, [Not Supported]\n"
+            "NVIDIA GeForce RTX 3060, 35, 60, 12000, 6000, 115.5\n"
+            "NVIDIA GeForce RTX 3060, [Not Supported], 61, 12000, 6100, [Not Supported]\n"
         )
 
     collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
@@ -79,9 +86,74 @@ async def test_nvidia_parsed_from_fixed_query_output(tmp_path):
     assert second.power_watts is None
 
 
+async def test_nvidia_na_temperature_and_power_become_null(tmp_path):
+    """GTX 1050 Mobile on this laptop reports power.draw as [N/A]."""
+
+    async def query(binary):
+        return "NVIDIA GeForce GTX 1050, 25, [N/A], 4096, 2931, [N/A]\n"
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
+                             nvidia_query=query)
+    gpus = await collector.collect(_ctx())
+    assert len(gpus) == 1
+    gpu = gpus[0]
+    assert gpu.vendor == "nvidia"
+    assert gpu.model == "NVIDIA GeForce GTX 1050"
+    assert gpu.utilization_percent == 25.0
+    assert gpu.temperature_celsius is None
+    assert gpu.memory_used_bytes == 2931 * 1048576
+    assert gpu.memory_total_bytes == 4096 * 1048576
+    assert gpu.power_watts is None
+
+
+async def test_nvidia_multiple_gpus_are_separate_entries(tmp_path):
+    async def query(binary):
+        return (
+            "NVIDIA GeForce GTX 1050, 25, 66, 4096, 2931, [N/A]\n"
+            "NVIDIA GeForce RTX 3060, 7, 45, 12288, 512, 18.2\n"
+        )
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
+                             nvidia_query=query)
+    gpus = await collector.collect(_ctx())
+    assert [gpu.model for gpu in gpus] == ["NVIDIA GeForce GTX 1050", "NVIDIA GeForce RTX 3060"]
+    assert gpus[0].memory_total_bytes == 4096 * 1048576
+    assert gpus[1].memory_total_bytes == 12288 * 1048576
+    assert gpus[1].power_watts == 18.2
+
+
+async def test_nvidia_empty_output_yields_empty(tmp_path):
+    async def query(binary):
+        return "  \n"
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
+                             nvidia_query=query)
+    assert await collector.collect(_ctx()) == []
+
+
+async def test_nvidia_malformed_lines_are_ignored(tmp_path):
+    async def query(binary):
+        return "not enough, fields\nNVIDIA GeForce RTX 3060, 7, 45, 12288, 512, 18.2\n"
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
+                             nvidia_query=query)
+    gpus = await collector.collect(_ctx())
+    assert len(gpus) == 1
+    assert gpus[0].model == "NVIDIA GeForce RTX 3060"
+
+
 async def test_nvidia_query_failure_yields_empty(tmp_path):
     async def query(binary):
         return None
+
+    collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
+                             nvidia_query=query)
+    assert await collector.collect(_ctx()) == []
+
+
+async def test_nvidia_query_exception_is_isolated(tmp_path):
+    async def query(binary):
+        raise RuntimeError("driver exploded")
 
     collector = GpuCollector(drm_base=tmp_path / "drm", which=lambda binary: "/usr/bin/nvidia-smi",
                              nvidia_query=query)

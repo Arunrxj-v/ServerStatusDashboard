@@ -27,13 +27,19 @@ _log = logging.getLogger("homelab.agent.gpu")
 
 AMD_VENDOR_ID = "0x1002"
 _MIB = 1048576
-_NVIDIA_TIMEOUT_SECONDS = 5.0
+_NVIDIA_TIMEOUT_SECONDS = 3.0
 
-# Fixed nvidia-smi query arguments (single sanctioned external binary).
+# Fixed nvidia-smi query arguments (single sanctioned external binary). The
+# field order is also the parser contract below; keep the two in sync.
 _NVIDIA_ARGS = [
-    "--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw",
+    "--query-gpu=name,utilization.gpu,temperature.gpu,memory.total,memory.used,power.draw",
     "--format=csv,noheader,nounits",
 ]
+
+# A broken driver (e.g. nouveau bound instead of nvidia) makes nvidia-smi exit
+# non-zero on every sample. Log that failure once per failure streak so the
+# journal explains why gpu[] is empty, without spamming every collection tick.
+_nvidia_failure_reported = False
 
 
 def _default_which(binary: str) -> str | None:
@@ -47,26 +53,46 @@ def _default_read_text(path: Path) -> str | None:
         return None
 
 
+def _report_nvidia_failure(message: str) -> None:
+    """Log one warning per consecutive failure streak."""
+    global _nvidia_failure_reported
+    if not _nvidia_failure_reported:
+        _nvidia_failure_reported = True
+        _log.warning("nvidia-smi unavailable: %s", message)
+
+
 async def _default_nvidia_query(binary: str) -> str | None:
     """Run nvidia-smi with a fixed argv list; stdout text, or None."""
+    global _nvidia_failure_reported
     try:
         process = await asyncio.create_subprocess_exec(
             binary,
             *_NVIDIA_ARGS,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
         )
     except OSError as exc:
-        _log.debug("nvidia-smi could not be executed: %s", exc)
+        _report_nvidia_failure(f"could not execute {binary}: {exc}")
         return None
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=_NVIDIA_TIMEOUT_SECONDS)
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=_NVIDIA_TIMEOUT_SECONDS
+        )
     except asyncio.TimeoutError:
-        process.kill()
-        _log.debug("nvidia-smi timed out")
+        try:
+            process.kill()
+        except ProcessLookupError:  # exited between the timeout and the kill
+            pass
+        await process.wait()
+        _report_nvidia_failure(f"timed out after {_NVIDIA_TIMEOUT_SECONDS:g}s")
         return None
     if process.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        _report_nvidia_failure(
+            f"exit {process.returncode}" + (f": {detail[:300]}" if detail else "")
+        )
         return None
+    _nvidia_failure_reported = False
     return stdout.decode("utf-8", errors="replace")
 
 
@@ -162,25 +188,35 @@ class GpuCollector:
         stdout = await self._nvidia_query(binary)
         if not stdout:
             return []
-        gpus: list[GpuMetrics] = []
-        for line in stdout.splitlines():
-            fields = [part.strip() for part in line.split(",")]
-            if len(fields) < 6:
-                continue
-            memory_used = _to_int(fields[3])
-            memory_total = _to_int(fields[4])
-            gpus.append(
-                GpuMetrics(
-                    vendor="nvidia",
-                    model=fields[0] or None,
-                    utilization_percent=_to_float(fields[1]),
-                    temperature_celsius=_to_float(fields[2]),
-                    memory_used_bytes=memory_used * _MIB if memory_used is not None else None,
-                    memory_total_bytes=memory_total * _MIB if memory_total is not None else None,
-                    power_watts=_to_float(fields[5]),
-                )
+        return _parse_nvidia_output(stdout)
+
+
+def _parse_nvidia_output(stdout: str) -> list[GpuMetrics]:
+    """Parse fixed nvidia-smi CSV output (nounits) into one entry per GPU.
+
+    Empty or malformed lines are ignored. ``[N/A]`` and ``[Not Supported]``
+    become null fields; a present GPU is never dropped just because a metric
+    is unsupported.
+    """
+    gpus: list[GpuMetrics] = []
+    for line in stdout.splitlines():
+        fields = [part.strip() for part in line.split(",")]
+        if len(fields) < 6:
+            continue
+        memory_total = _to_int(fields[3])
+        memory_used = _to_int(fields[4])
+        gpus.append(
+            GpuMetrics(
+                vendor="nvidia",
+                model=fields[0] or None,
+                utilization_percent=_to_float(fields[1]),
+                temperature_celsius=_to_float(fields[2]),
+                memory_used_bytes=memory_used * _MIB if memory_used is not None else None,
+                memory_total_bytes=memory_total * _MIB if memory_total is not None else None,
+                power_watts=_to_float(fields[5]),
             )
-        return gpus
+        )
+    return gpus
 
 
 def _to_float(value: str | None) -> float | None:
