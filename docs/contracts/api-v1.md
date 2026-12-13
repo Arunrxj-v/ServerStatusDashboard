@@ -59,7 +59,14 @@ GET /api/v1/overview
    nodes: [{node_id, hostname, status, freshness, last_telemetry_at, age_seconds,
             cpu_percent, memory_used_percent, temperature_celsius,
             rx_bytes_per_second, tx_bytes_per_second, uptime_seconds,
-            docker_node_role, ollama_available}]}
+            docker_node_role, ollama_available,
+            gpu_count, gpu_vendor, gpu_model, gpu_utilization_percent,
+            gpu_temperature_celsius, gpu_memory_used_bytes,
+            gpu_memory_total_bytes, gpu_power_watts}]}
+
+GPU summary fields come from the first entry of the latest `gpu[]` payload;
+`gpu_count` is the number of reported GPUs (0 when none). Scalar GPU fields
+are null when unavailable.
 
 GET /api/v1/nodes                 -> {received_at, nodes: [NodeStatus]}
 GET /api/v1/nodes/{node_id}       -> NodeStatus + {snapshot: TelemetryPayload|null}

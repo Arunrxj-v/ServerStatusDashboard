@@ -34,6 +34,14 @@ export interface OverviewNode {
   uptime_seconds: number | null;
   docker_node_role: string | null;
   ollama_available: boolean | null;
+  gpu_count: number;
+  gpu_vendor: string | null;
+  gpu_model: string | null;
+  gpu_utilization_percent: number | null;
+  gpu_temperature_celsius: number | null;
+  gpu_memory_used_bytes: number | null;
+  gpu_memory_total_bytes: number | null;
+  gpu_power_watts: number | null;
 }
 
 export interface OverviewCluster {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any
 
@@ -48,6 +49,36 @@ def _best_temperature(payload: dict[str, Any]) -> float | None:
         return cpu_temp
     readings = [r.get("celsius") for r in payload.get("temperatures") or [] if r.get("celsius") is not None]
     return max(readings) if readings else None
+
+
+def _optional_string(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _optional_number(value: Any) -> float | int | None:
+    """JSON number, or None for malformed/non-finite values (bool is not a number)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _gpu_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compact GPU fields for the overview. The first GPU supplies scalars."""
+    raw = payload.get("gpu")
+    gpus = [gpu for gpu in raw if isinstance(gpu, dict)] if isinstance(raw, list) else []
+    first = gpus[0] if gpus else {}
+    return {
+        "gpu_count": len(gpus),
+        "gpu_vendor": _optional_string(first.get("vendor")),
+        "gpu_model": _optional_string(first.get("model")),
+        "gpu_utilization_percent": _optional_number(first.get("utilization_percent")),
+        "gpu_temperature_celsius": _optional_number(first.get("temperature_celsius")),
+        "gpu_memory_used_bytes": _optional_number(first.get("memory_used_bytes")),
+        "gpu_memory_total_bytes": _optional_number(first.get("memory_total_bytes")),
+        "gpu_power_watts": _optional_number(first.get("power_watts")),
+    }
 
 
 class NodeStatusService:
@@ -103,6 +134,7 @@ class NodeStatusService:
             cpu = (payload or {}).get("cpu") or {}
             memory = (payload or {}).get("memory") or {}
             network = (payload or {}).get("network") or {}
+            gpu = _gpu_summary(payload or {})
             if docker:
                 docker_seen += 1
                 if docker.get("node_role") is not None or docker.get("swarm_node_id") is not None:
@@ -129,6 +161,14 @@ class NodeStatusService:
                     "uptime_seconds": (payload or {}).get("uptime_seconds"),
                     "docker_node_role": docker.get("node_role"),
                     "ollama_available": ollama.get("available") if ollama else None,
+                    "gpu_count": gpu["gpu_count"],
+                    "gpu_vendor": gpu["gpu_vendor"],
+                    "gpu_model": gpu["gpu_model"],
+                    "gpu_utilization_percent": gpu["gpu_utilization_percent"],
+                    "gpu_temperature_celsius": gpu["gpu_temperature_celsius"],
+                    "gpu_memory_used_bytes": gpu["gpu_memory_used_bytes"],
+                    "gpu_memory_total_bytes": gpu["gpu_memory_total_bytes"],
+                    "gpu_power_watts": gpu["gpu_power_watts"],
                 }
             )
         return {

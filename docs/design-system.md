@@ -63,8 +63,9 @@ Card gap 12. Radius: cards 20, chips 10, buttons 14. Touch targets >= 44pt.
   ("updated 3m ago"); present on EVERY data surface.
 - `EmptyState`, `ErrorState` (with Retry), `LoadingSkeleton` — screen-level.
 - `NodeCard` — overview machine card: StatusDot, CPU/RAM MetricCards compact,
-  temperatures, throughput, uptime, Docker role. Same card used in widget design
-  proportions (visual continuity widget <-> app).
+  a compact GPU summary (model · utilization · temperature) when a GPU is
+  reported, temperatures, throughput, uptime, Docker role. Same card used in
+  widget design proportions (visual continuity widget <-> app).
 - `SectionHeader`, `Chip`, `Tag` (Docker state/health), `KeyValue` row.
 
 ## Motion
@@ -79,9 +80,10 @@ parallax. Reanimated for the chart enter animation only.
    2 NodeCards stacked, Docker cluster strip (managers/workers/ready), Ollama
    badge if any node reports it, alerts preview row.
 2. **Machine details** — header with hostname + status; sections: CPU (value +
-   per-core grid + load averages + frequency), Memory (total/used/available +
-   swap + cached), Storage (per-mount bars + I/O), Network (per-interface rates +
-   totals), Sensors (temperatures, fans), GPU, System info, Docker node info.
+   per-core grid + load averages + frequency), GPU (first row when reported),
+   Memory (total/used/available + swap + cached), Storage (per-mount bars + I/O),
+   Network (per-interface rates + totals), Sensors (temperatures, fans),
+   System info, Docker node info.
 3. **Processes** — machine selector, search field, sort segmented control
    (CPU/RAM), list rows (pid, name, user, state, threads, cpu, mem), pagination.
 4. **Docker** — cluster overview (nodes + roles + availability), services list

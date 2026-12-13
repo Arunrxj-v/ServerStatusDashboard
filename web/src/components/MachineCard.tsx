@@ -7,6 +7,7 @@ import {
   Clock3,
   Cpu,
   MemoryStick,
+  Monitor,
   Server,
   Thermometer,
 } from 'lucide-react';
@@ -64,6 +65,14 @@ export function MachineCard({
   const age = formatAge(elapsedAge);
   const effectiveStatus = freshness === 'offline' ? 'offline' : freshness === 'stale' ? 'stale' : node.status;
   const statusWord = effectiveStatus === 'online' ? 'Online' : effectiveStatus;
+  const gpuSummary =
+    node.gpu_count > 0
+      ? [
+          node.gpu_model ?? 'GPU',
+          formatPercent(node.gpu_utilization_percent),
+          formatTemp(node.gpu_temperature_celsius),
+        ].join(' · ')
+      : null;
 
   return (
     <Link
@@ -110,6 +119,12 @@ export function MachineCard({
           tone={severityTone(node.memory_used_percent)}
         />
       </div>
+
+      {gpuSummary ? (
+        <div className="mt-2.5">
+          <Fact icon={Monitor} label="GPU" value={gpuSummary} />
+        </div>
+      ) : null}
 
       <div className="mt-2.5 grid grid-cols-2 gap-2.5">
         <Fact icon={Thermometer} label="Temperature" value={formatTemp(node.temperature_celsius)} />

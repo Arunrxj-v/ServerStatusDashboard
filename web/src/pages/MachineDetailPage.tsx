@@ -684,6 +684,7 @@ export function MachineDetailPage(): React.JSX.Element {
   const node = useNode(nodeId || null);
   const data = node.data;
   const snapshot = data?.snapshot ?? null;
+  const hasGpu = (snapshot?.gpu?.length ?? 0) > 0;
   const displayName = machineDisplayName(nodeId, data?.hostname);
   const hostname = machineHostname(nodeId, data?.hostname);
   const freshness = data ? freshnessForNode(data, node.dataUpdatedAt || now, now) : 'unknown';
@@ -727,11 +728,12 @@ export function MachineDetailPage(): React.JSX.Element {
           <Summary snapshot={snapshot} />
           <div className="grid items-start gap-4 xl:grid-cols-2">
             <CpuSection cpu={snapshot.cpu} nodeId={nodeId} />
+            {hasGpu ? <GpuSection gpus={snapshot.gpu} /> : null}
             <MemorySection memory={snapshot.memory} nodeId={nodeId} />
             <StorageSection devices={snapshot.storage} />
             <NetworkSection network={snapshot.network} nodeId={nodeId} />
             <SensorsSection snapshot={snapshot} />
-            <GpuSection gpus={snapshot.gpu} />
+            {hasGpu ? null : <GpuSection gpus={snapshot.gpu} />}
             <DockerSection docker={snapshot.docker} />
             <ProcessesPreview nodeId={nodeId} />
           </div>
