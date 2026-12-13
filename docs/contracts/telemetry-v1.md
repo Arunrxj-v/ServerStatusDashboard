@@ -101,10 +101,30 @@ I/O rates are computed from deltas of cumulative counters over the sampling inte
 `source` is one of `lm-sensors`, `hwmon`, `thermal`. `fans[]` — `FanReading`:
 `{label, rpm}`.
 
-## gpu[] — `GpuMetrics`: `{vendor, model, utilization_percent, temperature_celsius, memory_used_bytes, memory_total_bytes, power_watts}`
+## gpu[] — `GpuMetrics`
 
-Discovered dynamically (amdgpu via sysfs, NVIDIA via `nvidia-smi --query-gpu=...` with
-fixed arguments and no shell). `[]` or null entries when no GPU is exposed.
+`vendor`, `model`, `index`, `uuid`, `pci_bus_id`, `integrated`, `pcie_generation`,
+`pcie_width`, `pcie_rx_bytes_per_second`, `pcie_tx_bytes_per_second`,
+`utilization_percent`, `memory_utilization_percent`, `temperature_celsius`,
+`fan_speed_percent`, `power_watts`, `power_limit_watts`, `graphics_clock_mhz`,
+`memory_clock_mhz`, `memory_used_bytes`, `memory_total_bytes`, `processes[]`.
+
+Discovered dynamically (amdgpu via sysfs, Intel integrated via sysfs, NVIDIA via
+`nvidia-smi --query-gpu=...` with fixed arguments and no shell). `[]` or null
+entries when no GPU is exposed. Additive fields are optional/nullable; `integrated`
+defaults to false. Discrete GPUs are listed before integrated ones.
+
+PCIe throughput is KB/s from NVML and is converted to bytes/s (`KB/s * 1024`).
+NVML enrichment is best effort: unavailable fields stay null, never zero.
+
+### gpu[].processes[] — `GpuProcess`
+
+`pid`, `name`, `username`, `type` (`"C"` compute / `"G"` graphics / null),
+`gpu_utilization_percent`, `memory_used_bytes`, `cpu_percent`, `memory_percent`.
+Only process names are collected — never command lines, arguments, or environments.
+NVIDIA compute processes are mapped by GPU UUID through
+`nvidia-smi --query-compute-apps=pid,gpu_uuid,process_name,used_memory`; psutil
+enriches CPU/RAM/user and NVML enriches per-process GPU utilization when available.
 
 ## process_summary — `ProcessSummary`
 

@@ -14,7 +14,6 @@ import {
   Info,
   ListTree,
   MemoryStick,
-  Monitor,
   Network,
   Server,
   Sparkles,
@@ -23,7 +22,6 @@ import {
 import type {
   CpuMetrics,
   DockerInfo,
-  GpuMetrics,
   MemoryMetrics,
   NetworkMetrics,
   NodeDetail,
@@ -58,6 +56,7 @@ import { uniqueKeys } from '../lib/cn';
 import { freshnessForNode, freshnessTone, severityTone } from '../lib/status';
 import { machineDisplayName, machineHostname } from '../lib/machines';
 import { downsampleSeries, networkSeriesFromSamples, seriesFromSamples } from '../lib/series';
+import { GpuDetails } from '../components/GpuDetails';
 import { MetricChart } from '../components/MetricChart';
 import {
   Badge,
@@ -439,44 +438,6 @@ function SensorsSection({ snapshot }: { snapshot: TelemetryPayload }): React.JSX
   );
 }
 
-function GpuSection({ gpus }: { gpus: GpuMetrics[] | null }): React.JSX.Element {
-  return (
-    <Section title="GPU" icon={Monitor}>
-      {gpus === null ? (
-        <p className="text-sm leading-6 text-ink-secondary">GPU metrics were not reported by this node.</p>
-      ) : gpus.length === 0 ? (
-        <p className="text-sm leading-6 text-ink-secondary">
-          No GPU was exposed by this node. Integrated GPUs often do not expose utilization on Linux.
-        </p>
-      ) : (
-        <div className="space-y-4">
-          {gpus.map((gpu, index) => (
-            <div key={`gpu-${index}`} className="border-b border-line-subtle pb-4 last:border-0 last:pb-0">
-              <p className="text-sm font-semibold text-ink-primary">
-                {gpu.model ?? 'GPU'}
-                {gpu.vendor ? ` · ${gpu.vendor}` : ''}
-              </p>
-              <div className="mt-2 grid gap-x-6 sm:grid-cols-2">
-                <KeyValueRow label="Utilization" value={formatPercent(gpu.utilization_percent)} />
-                <KeyValueRow label="Temperature" value={formatTemp(gpu.temperature_celsius)} />
-                <KeyValueRow
-                  label="VRAM"
-                  value={
-                    gpu.memory_used_bytes === null
-                      ? null
-                      : `${formatBytes(gpu.memory_used_bytes)}${gpu.memory_total_bytes !== null ? ` of ${formatBytes(gpu.memory_total_bytes)}` : ''}`
-                  }
-                />
-                <KeyValueRow label="Power" value={gpu.power_watts === null ? null : `${gpu.power_watts.toFixed(1)} W`} />
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </Section>
-  );
-}
-
 function DockerSection({ docker }: { docker: DockerInfo | null }): React.JSX.Element {
   const containers = docker?.containers;
   return (
@@ -727,13 +688,21 @@ export function MachineDetailPage(): React.JSX.Element {
         <div className="space-y-4">
           <Summary snapshot={snapshot} />
           <div className="grid items-start gap-4 xl:grid-cols-2">
+            {hasGpu ? (
+              <GpuDetails
+                gpus={snapshot.gpu}
+                sampleTimestamp={snapshot.timestamp}
+                className="xl:col-span-2"
+              />
+            ) : null}
             <CpuSection cpu={snapshot.cpu} nodeId={nodeId} />
-            {hasGpu ? <GpuSection gpus={snapshot.gpu} /> : null}
             <MemorySection memory={snapshot.memory} nodeId={nodeId} />
             <StorageSection devices={snapshot.storage} />
             <NetworkSection network={snapshot.network} nodeId={nodeId} />
             <SensorsSection snapshot={snapshot} />
-            {hasGpu ? null : <GpuSection gpus={snapshot.gpu} />}
+            {hasGpu ? null : (
+              <GpuDetails gpus={snapshot.gpu} sampleTimestamp={snapshot.timestamp} />
+            )}
             <DockerSection docker={snapshot.docker} />
             <ProcessesPreview nodeId={nodeId} />
           </div>

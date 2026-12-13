@@ -145,14 +145,39 @@ export interface FanReading {
   rpm: number | null;
 }
 
+export interface GpuProcess {
+  pid: number;
+  name: string | null;
+  username: string | null;
+  type: string | null;
+  gpu_utilization_percent: number | null;
+  memory_used_bytes: number | null;
+  cpu_percent: number | null;
+  memory_percent: number | null;
+}
+
 export interface GpuMetrics {
   vendor: string | null;
   model: string | null;
+  index: number | null;
+  uuid: string | null;
+  pci_bus_id: string | null;
+  integrated: boolean;
+  pcie_generation: number | null;
+  pcie_width: number | null;
+  pcie_rx_bytes_per_second: number | null;
+  pcie_tx_bytes_per_second: number | null;
   utilization_percent: number | null;
+  memory_utilization_percent: number | null;
   temperature_celsius: number | null;
+  fan_speed_percent: number | null;
+  power_watts: number | null;
+  power_limit_watts: number | null;
+  graphics_clock_mhz: number | null;
+  memory_clock_mhz: number | null;
   memory_used_bytes: number | null;
   memory_total_bytes: number | null;
-  power_watts: number | null;
+  processes: GpuProcess[] | null;
 }
 
 export interface ProcessRecord {

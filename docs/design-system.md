@@ -79,11 +79,13 @@ parallax. Reanimated for the chart enter animation only.
 1. **Overview** — gateway status header (FreshnessChip + gateway reachable dot),
    2 NodeCards stacked, Docker cluster strip (managers/workers/ready), Ollama
    badge if any node reports it, alerts preview row.
-2. **Machine details** — header with hostname + status; sections: CPU (value +
-   per-core grid + load averages + frequency), GPU (first row when reported),
-   Memory (total/used/available + swap + cached), Storage (per-mount bars + I/O),
-   Network (per-interface rates + totals), Sensors (temperatures, fans),
-   System info, Docker node info.
+2. **Machine details** — header with hostname + status; GPU full-width first when
+   reported (device header, PCIe, clocks, power, VRAM bar, two live 4-minute
+   utilization charts and a per-process GPU table), then CPU (value + per-core
+   grid + load averages + frequency), Memory (total/used/available + swap +
+   cached), Storage (per-mount bars + I/O), Network (per-interface rates +
+   totals), Sensors (temperatures, fans), System info, Docker node info.
+   Integrated GPUs use a simpler header + available metrics, no charts.
 3. **Processes** — machine selector, search field, sort segmented control
    (CPU/RAM), list rows (pid, name, user, state, threads, cpu, mem), pagination.
 4. **Docker** — cluster overview (nodes + roles + availability), services list

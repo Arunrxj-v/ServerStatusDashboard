@@ -105,14 +105,41 @@ class StorageDeviceMetrics(_StrictModel):
     io_utilization_percent: float | None = None
 
 
+class GpuProcess(_StrictModel):
+    """One compute process on a GPU. Names only: no cmdline/environment."""
+
+    pid: int = Field(ge=0)
+    name: str | None = None
+    username: str | None = None
+    type: str | None = None  # "C" compute / "G" graphics; null when unknown
+    gpu_utilization_percent: float | None = None
+    memory_used_bytes: int | None = None
+    cpu_percent: float | None = None
+    memory_percent: float | None = None
+
+
 class GpuMetrics(_StrictModel):
     vendor: str
     model: str | None = None
+    index: int | None = None
+    uuid: str | None = None
+    pci_bus_id: str | None = None
+    integrated: bool = False
+    pcie_generation: int | None = None
+    pcie_width: int | None = None
+    pcie_rx_bytes_per_second: float | None = None
+    pcie_tx_bytes_per_second: float | None = None
     utilization_percent: float | None = None
+    memory_utilization_percent: float | None = None
     temperature_celsius: float | None = None
+    fan_speed_percent: float | None = None
+    power_watts: float | None = None
+    power_limit_watts: float | None = None
+    graphics_clock_mhz: float | None = None
+    memory_clock_mhz: float | None = None
     memory_used_bytes: int | None = None
     memory_total_bytes: int | None = None
-    power_watts: float | None = None
+    processes: list[GpuProcess] | None = None
 
 
 class TemperatureReading(_StrictModel):

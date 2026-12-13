@@ -75,7 +75,9 @@ GET /api/v1/nodes/{id}/memory     -> latest memory metrics
 GET /api/v1/nodes/{id}/disk       -> {devices: [StorageDeviceMetrics]}
 GET /api/v1/nodes/{id}/network    -> {interfaces: [...], totals: {...}}
 GET /api/v1/nodes/{id}/processes  -> {process_summary: {...}, collected_at}
-GET /api/v1/nodes/{id}/hardware   -> {system, temperatures, fans, gpu}
+GET /api/v1/nodes/{id}/hardware   -> {system, temperatures, fans,
+                                       gpu: [GpuMetrics with optional
+                                       PCIe/clocks/processes fields]}
 
 GET /api/v1/docker/nodes      -> swarm nodes seen by agents, availability, role
 GET /api/v1/docker/services   -> services with desired/running replicas (manager data)
